@@ -30,7 +30,7 @@ export const DEFAULT_CONFIG: HomeConfig = {
 	bgDensity: 'normal',
 	bgSpeed: 'normal',
 	bgTheme: 'classic',
-	location: {name: 'Your City', latitude: 40.7128, longitude: -74.0060}
+	location: {name: 'Twoje miasto', latitude: 40.7128, longitude: -74.0060}
 };
 
 const KEY = 'home-config-v1';

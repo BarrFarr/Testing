@@ -32,7 +32,7 @@ export interface ScreenDef {
 // Locked mapping: Up=Game, Down=Stream, Left=Media, Right=Misc.
 export const SCREENS: Record<Exclude<ScreenId, 'home'>, ScreenDef> = {
 	game: {
-		id: 'game', label: 'Gaming', direction: 'up', orientation: 'vertical',
+		id: 'game', label: 'Gry', direction: 'up', orientation: 'vertical',
 		accent: '#b39cff', panel: {x: '0%', y: '-100%'}, world: {x: '0%', y: '100%'},
 		nearEnd: true, anchor: 0.58   // enter from bottom → rest low, focus last
 	},
@@ -47,7 +47,7 @@ export const SCREENS: Record<Exclude<ScreenId, 'home'>, ScreenDef> = {
 		nearEnd: true, anchor: 0.60   // enter from right → rest right, focus last
 	},
 	misc: {
-		id: 'misc', label: 'Misc', direction: 'right', orientation: 'horizontal',
+		id: 'misc', label: 'Inne', direction: 'right', orientation: 'horizontal',
 		accent: '#7ee7a6', panel: {x: '100%', y: '0%'}, world: {x: '-100%', y: '0%'},
 		nearEnd: false, anchor: 0.40   // enter from left → rest left, focus first
 	}
