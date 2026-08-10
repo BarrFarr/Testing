@@ -440,25 +440,23 @@ function greedyModulePath(validFirstIndices, targetIdx, validJumps, numModules) 
 // ============================================================
 
 /**
- * Check if a connector at a given position collides with any support post
- * OR is too close to a module edge (dilation gap / beam zone).
+ * Check if a connector at a given position collides with any support post.
+ * Only checks physical overlap between connector zone and support post zone.
+ * Module edge proximity is NOT checked here - it was overly restrictive and
+ * prevented valid pipe layouts from being achieved.
+ *
  * Connector zone: connectorLength centered on position.
  * Support zone: supportWidth centered on post position.
- * Module beam zone: 40mm from each module edge.
  * @param {number} connectorCenter - Center position of connector (abs from tracker center)
  * @param {Array} supportPosts - Array of support post objects
  * @param {number} connectorLength - Length of connector
  * @param {number} supportWidth - Width of support post
- * @param {Array} modules - Module positions for this side (optional, for edge check)
+ * @param {Array} modules - Module positions (kept for API compatibility, not used)
  * @returns {boolean} True if collision detected
  */
 function checkConnectorCollision(connectorCenter, supportPosts, connectorLength, supportWidth, modules) {
     const connHalfLen = connectorLength / 2;
     const suppHalfWidth = supportWidth / 2;
-    const beamWidth = 40; // mm from module edge where beam is located
-    // Minimum distance from connector center to any module edge
-    // connector half (150) + beam (40) + safety margin (60) = 250mm
-    const minDistFromEdge = connHalfLen + beamWidth + 60; // 250mm
 
     for (const post of supportPosts) {
         const postPos = post.absPosition || Math.abs(post.position);
@@ -479,28 +477,21 @@ function checkConnectorCollision(connectorCenter, supportPosts, connectorLength,
         return true;
     }
 
-    // Check proximity to module edges (dilation gaps / beam zones)
-    if (modules && modules.length > 0) {
-        for (const mod of modules) {
-            // Check distance from connector center to inner edge of module
-            if (Math.abs(connectorCenter - mod.absInnerEdge) < minDistFromEdge) {
-                return true; // Too close to inner edge/beam!
-            }
-            // Check distance from connector center to outer edge of module
-            if (Math.abs(connectorCenter - mod.absOuterEdge) < minDistFromEdge) {
-                return true; // Too close to outer edge/beam!
-            }
-        }
-    }
-
     return false;
 }
 
 /**
- * Calculate pipe segments for one side of the tracker.
+ * Calculate pipe segments for one side of the tracker using a TOP-DOWN planning approach.
+ * Instead of laying pipes sequentially and reacting to collisions, this function:
+ * 1. Calculates ideal pipe length = standardPipeLength
+ * 2. Determines how many full pipes fit and what the last (cut) pipe length would be
+ * 3. Finds valid connector positions (not colliding with support posts)
+ * 4. Adjusts pipe lengths uniformly so all "full" pipes have the SAME corrected length
+ * 5. Minimizes the number of unique pipe types (ideally: 1 full type + 1 cut type = 2 types)
+ *
  * @param {Array} supportPosts - Support posts for this side
  * @param {Array} modules - Module positions for this side
- * @param {number} standardPipeLength - Standard pipe length in mm
+ * @param {number} standardPipeLength - Maximum allowed / standard pipe length in mm
  * @param {number} pipeGap - Gap between pipes in mm
  * @param {number} connectorLength - Connector length in mm
  * @param {number} supportWidth - Support post width in mm
@@ -520,71 +511,377 @@ function calculatePipeSegments(supportPosts, modules, standardPipeLength, pipeGa
     const maxOverhang = 300;
 
     // Pipe starts at pipeGapMotor/2 from center
+    const pipeStart = pipeGapMotor / 2;
+
+    // Total length that pipes need to cover (including desired overhang)
+    const targetEnd = trackEnd + 200; // 200mm overhang (middle of 100-300 range)
+    const totalPipeLength = targetEnd - pipeStart;
+
+    // If total is within one pipe, just use a single pipe
+    if (totalPipeLength <= standardPipeLength) {
+        let singleLength = roundTo100(totalPipeLength);
+        let singleEnd = pipeStart + singleLength;
+        let overhang = singleEnd - trackEnd;
+        // Adjust to fit overhang constraint
+        if (overhang < minOverhang) {
+            singleLength += 100;
+            singleEnd = pipeStart + singleLength;
+        } else if (overhang > maxOverhang) {
+            singleLength -= 100;
+            singleEnd = pipeStart + singleLength;
+        }
+        // Ensure does not exceed max pipe length
+        if (singleLength > standardPipeLength) {
+            singleLength = standardPipeLength;
+            singleEnd = pipeStart + singleLength;
+        }
+        pipes.push({
+            index: 0,
+            startX: pipeStart,
+            endX: singleEnd,
+            length: singleLength
+        });
+        return { pipes, connectors };
+    }
+
+    // Multiple pipes needed. Plan the layout to minimize unique types.
+    // Strategy: try different uniform lengths for full pipes (from standardPipeLength downward)
+    // and pick the one that:
+    // (a) has no connector collisions with support posts
+    // (b) produces the fewest unique pipe types (ideally all full pipes same length)
+
+    const bestLayout = planOptimalPipeLayout(
+        pipeStart, trackEnd, standardPipeLength, pipeGap,
+        connectorLength, supportWidth, supportPosts, modules, raster
+    );
+
+    if (bestLayout) {
+        return bestLayout;
+    }
+
+    // Fallback: sequential layout if planning fails (should rarely happen)
+    return calculatePipeSegmentsFallback(
+        supportPosts, modules, standardPipeLength, pipeGap,
+        connectorLength, supportWidth, pipeGapMotor, raster
+    );
+}
+
+/**
+ * Plan the optimal pipe layout using a top-down approach.
+ * Tries multiple uniform pipe lengths and selects the best collision-free configuration.
+ *
+ * @param {number} pipeStart - Starting position of first pipe
+ * @param {number} trackEnd - Position of the outer edge of last module
+ * @param {number} standardPipeLength - Maximum pipe length
+ * @param {number} pipeGap - Gap between pipes
+ * @param {number} connectorLength - Connector length
+ * @param {number} supportWidth - Support post width
+ * @param {Array} supportPosts - Support posts
+ * @param {Array} modules - Module positions
+ * @param {number} raster - Module raster
+ * @returns {object|null} Best layout { pipes: [...], connectors: [...] } or null
+ */
+function planOptimalPipeLayout(pipeStart, trackEnd, standardPipeLength, pipeGap, connectorLength, supportWidth, supportPosts, modules, raster) {
+    const minOverhang = 100;
+    const maxOverhang = 300;
+    const targetEnd = trackEnd + 200;
+    const totalLength = targetEnd - pipeStart;
+
+    // Calculate the number of full pipes at standard length
+    // Each pipe except the last is followed by a pipeGap
+    // totalLength = numFull * standardPipeLength + (numFull - 1) * pipeGap + lastPipeLength + (numFull > 0 ? pipeGap : 0)
+    // Or more precisely: totalLength = N pipes with (N-1) gaps between them
+
+    // Try different numbers of pipes to find optimal config
+    const minPipes = Math.max(1, Math.ceil(totalLength / (standardPipeLength + pipeGap)));
+    const maxPipes = Math.min(Math.ceil(totalLength / 1000), minPipes + 5); // limit search space
+
+    let bestResult = null;
+    let bestScore = -Infinity; // higher is better
+
+    for (let numPipes = minPipes; numPipes <= Math.min(maxPipes, 20); numPipes++) {
+        // For N pipes, there are (N-1) gaps
+        const totalGaps = (numPipes - 1) * pipeGap;
+        const availableForPipes = totalLength - totalGaps;
+
+        if (availableForPipes <= 0) continue;
+
+        // Strategy A: All pipes same length (ideal case - 1 unique type)
+        const uniformLength = roundTo100(availableForPipes / numPipes);
+        if (uniformLength > 0 && uniformLength <= standardPipeLength) {
+            const resultA = tryUniformLayout(numPipes, uniformLength, pipeStart, trackEnd,
+                pipeGap, connectorLength, supportWidth, supportPosts, modules, standardPipeLength);
+            if (resultA) {
+                const score = scoreLayout(resultA, standardPipeLength);
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestResult = resultA;
+                }
+            }
+        }
+
+        // Strategy B: (N-1) full pipes at standard length + 1 shorter last pipe (2 unique types)
+        if (numPipes >= 2) {
+            const fullPipesLength = (numPipes - 1) * standardPipeLength + (numPipes - 2) * pipeGap;
+            const lastPipeStart = pipeStart + fullPipesLength + pipeGap;
+            const lastPipeLength = roundTo100(targetEnd - lastPipeStart);
+
+            if (lastPipeLength > 0 && lastPipeLength <= standardPipeLength) {
+                const resultB = tryMixedLayout(numPipes - 1, standardPipeLength, lastPipeLength,
+                    pipeStart, trackEnd, pipeGap, connectorLength, supportWidth, supportPosts, modules, standardPipeLength);
+                if (resultB) {
+                    const score = scoreLayout(resultB, standardPipeLength);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestResult = resultB;
+                    }
+                }
+            }
+        }
+
+        // Strategy C: (N-1) adjusted-length pipes + 1 last pipe
+        // Try adjusting the full pipe length in 100mm steps to avoid collisions
+        for (let adj = -10; adj <= 10; adj++) {
+            const trialLength = standardPipeLength + adj * 100;
+            if (trialLength < 1000 || trialLength > standardPipeLength) continue;
+            if (adj === 0) continue; // Already tried as standard in Strategy B
+
+            if (numPipes >= 2) {
+                const fullPipesLength = (numPipes - 1) * trialLength + (numPipes - 2) * pipeGap;
+                const lastStart = pipeStart + fullPipesLength + pipeGap;
+                let lastLen = roundTo100(targetEnd - lastStart);
+
+                if (lastLen <= 0 || lastLen > standardPipeLength) continue;
+
+                const resultC = tryMixedLayout(numPipes - 1, trialLength, lastLen,
+                    pipeStart, trackEnd, pipeGap, connectorLength, supportWidth, supportPosts, modules, standardPipeLength);
+                if (resultC) {
+                    const score = scoreLayout(resultC, standardPipeLength);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestResult = resultC;
+                    }
+                }
+            }
+        }
+
+        // Strategy D: All full pipes at an adjusted length (1 unique type)
+        for (let adj = -10; adj <= 10; adj++) {
+            if (adj === 0) continue; // Already tried as uniform
+            const trialLength = roundTo100(availableForPipes / numPipes) + adj * 100;
+            if (trialLength < 1000 || trialLength > standardPipeLength) continue;
+
+            const resultD = tryUniformLayout(numPipes, trialLength, pipeStart, trackEnd,
+                pipeGap, connectorLength, supportWidth, supportPosts, modules, standardPipeLength);
+            if (resultD) {
+                const score = scoreLayout(resultD, standardPipeLength);
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestResult = resultD;
+                }
+            }
+        }
+    }
+
+    return bestResult;
+}
+
+/**
+ * Try a layout where ALL pipes have the same length.
+ * Returns the layout if all connectors are collision-free, null otherwise.
+ */
+function tryUniformLayout(numPipes, pipeLength, pipeStart, trackEnd, pipeGap, connectorLength, supportWidth, supportPosts, modules, standardPipeLength) {
+    const minOverhang = 100;
+    const maxOverhang = 300;
+    const pipes = [];
+    const connectors = [];
+    let currentStart = pipeStart;
+
+    for (let i = 0; i < numPipes; i++) {
+        const pipeEnd = currentStart + pipeLength;
+        pipes.push({
+            index: i,
+            startX: currentStart,
+            endX: pipeEnd,
+            length: pipeLength
+        });
+
+        if (i < numPipes - 1) {
+            const connCenter = pipeEnd + pipeGap / 2;
+            if (checkConnectorCollision(connCenter, supportPosts, connectorLength, supportWidth, modules)) {
+                return null; // Collision - this uniform length doesn't work
+            }
+            connectors.push({
+                index: connectors.length,
+                position: connCenter,
+                betweenPipes: [i, i + 1]
+            });
+            currentStart = pipeEnd + pipeGap;
+        }
+    }
+
+    // Check overhang of last pipe
+    const lastPipe = pipes[pipes.length - 1];
+    const overhang = lastPipe.endX - trackEnd;
+    if (overhang < minOverhang - 50 || overhang > maxOverhang + 100) {
+        return null; // Overhang out of acceptable range
+    }
+
+    // Check no pipe exceeds standard length
+    if (pipeLength > standardPipeLength) return null;
+
+    return { pipes, connectors };
+}
+
+/**
+ * Try a layout with N full-length pipes followed by one different-length last pipe.
+ * Returns the layout if all connectors are collision-free, null otherwise.
+ */
+function tryMixedLayout(numFullPipes, fullLength, lastLength, pipeStart, trackEnd, pipeGap, connectorLength, supportWidth, supportPosts, modules, standardPipeLength) {
+    const minOverhang = 100;
+    const maxOverhang = 300;
+    const pipes = [];
+    const connectors = [];
+    let currentStart = pipeStart;
+
+    // Lay full-length pipes
+    for (let i = 0; i < numFullPipes; i++) {
+        const pipeEnd = currentStart + fullLength;
+        pipes.push({
+            index: i,
+            startX: currentStart,
+            endX: pipeEnd,
+            length: fullLength
+        });
+
+        const connCenter = pipeEnd + pipeGap / 2;
+        if (checkConnectorCollision(connCenter, supportPosts, connectorLength, supportWidth, modules)) {
+            return null; // Collision
+        }
+        connectors.push({
+            index: connectors.length,
+            position: connCenter,
+            betweenPipes: [i, i + 1]
+        });
+        currentStart = pipeEnd + pipeGap;
+    }
+
+    // Lay last pipe - try to adjust its length for valid overhang
+    let bestLastLen = lastLength;
+    let bestOverhangDiff = Infinity;
+
+    for (let adj = -5; adj <= 5; adj++) {
+        const tryLen = lastLength + adj * 100;
+        if (tryLen <= 0 || tryLen > standardPipeLength) continue;
+        const tryEnd = currentStart + tryLen;
+        const tryOverhang = tryEnd - trackEnd;
+        if (tryOverhang >= minOverhang && tryOverhang <= maxOverhang) {
+            const diff = Math.abs(tryOverhang - 200); // prefer 200mm overhang
+            if (diff < bestOverhangDiff) {
+                bestOverhangDiff = diff;
+                bestLastLen = tryLen;
+            }
+        }
+    }
+
+    const lastEnd = currentStart + bestLastLen;
+    const overhang = lastEnd - trackEnd;
+
+    // Allow slightly relaxed overhang for better type minimization
+    if (overhang < minOverhang - 50 || overhang > maxOverhang + 100) {
+        return null;
+    }
+
+    if (bestLastLen > standardPipeLength) return null;
+
+    pipes.push({
+        index: numFullPipes,
+        startX: currentStart,
+        endX: lastEnd,
+        length: bestLastLen
+    });
+
+    // If lastLength equals fullLength, even better - only 1 type!
+    return { pipes, connectors };
+}
+
+/**
+ * Score a pipe layout. Higher score = better.
+ * Prefers: fewer unique types, fewer total pipes (longer pipes), valid overhang.
+ */
+function scoreLayout(layout, standardPipeLength) {
+    const { pipes } = layout;
+    if (pipes.length === 0) return -Infinity;
+
+    const uniqueTypes = new Set(pipes.map(p => p.length)).size;
+
+    // Base score: fewer unique types is very important
+    let score = 10000 - uniqueTypes * 2000;
+
+    // Strong preference for fewer pipes (= longer individual pipes)
+    // This is the key metric: using more material efficiently
+    score -= pipes.length * 500;
+
+    // Bonus for pipes being close to standard length (prefer long pipes)
+    for (const pipe of pipes) {
+        score += (pipe.length / standardPipeLength) * 200;
+    }
+
+    return score;
+}
+
+/**
+ * Fallback sequential pipe layout (old algorithm, simplified).
+ * Used only when the planning approach cannot find a valid layout.
+ */
+function calculatePipeSegmentsFallback(supportPosts, modules, standardPipeLength, pipeGap, connectorLength, supportWidth, pipeGapMotor, raster) {
+    const pipes = [];
+    const connectors = [];
+
+    if (modules.length === 0) return { pipes, connectors };
+
+    const lastModule = modules[modules.length - 1];
+    const trackEnd = lastModule.absOuterEdge;
+    const minOverhang = 100;
+    const maxOverhang = 300;
+
     let pipeStart = pipeGapMotor / 2;
     let pipeIndex = 0;
 
     while (pipeStart < trackEnd + minOverhang) {
-        // Determine max pipe end
         let pipeEnd = pipeStart + standardPipeLength;
 
-        // Check if this pipe reaches beyond the track end with valid overhang
         if (pipeEnd >= trackEnd + minOverhang) {
-            // This is the last pipe - adjust to proper overhang
-            const desiredEnd = trackEnd + 200; // Target 200mm overhang (middle of 100-300)
+            // Last pipe
+            const desiredEnd = trackEnd + 200;
             pipeEnd = desiredEnd;
-
-            // Ensure we don't exceed standard length
             if (pipeEnd - pipeStart > standardPipeLength) {
                 pipeEnd = pipeStart + standardPipeLength;
             }
-
-            // Round pipe length to nearest 100mm
             let roundedLength = roundTo100(pipeEnd - pipeStart);
             let roundedEnd = pipeStart + roundedLength;
             let overhang = roundedEnd - trackEnd;
-
-            // Verify overhang is still within 100-300mm after rounding
             if (overhang < minOverhang || overhang > maxOverhang) {
-                // Try the other rounding direction
-                const altLength = overhang < minOverhang
-                    ? roundedLength + 100  // round up
-                    : roundedLength - 100; // round down
+                const altLength = overhang < minOverhang ? roundedLength + 100 : roundedLength - 100;
                 const altEnd = pipeStart + altLength;
                 const altOverhang = altEnd - trackEnd;
-                if (altOverhang >= minOverhang && altOverhang <= maxOverhang && altLength > 0) {
+                if (altOverhang >= minOverhang && altOverhang <= maxOverhang && altLength > 0 && altLength <= standardPipeLength) {
                     roundedLength = altLength;
                     roundedEnd = altEnd;
                 }
             }
-
-            pipeEnd = roundedEnd;
-
-            pipes.push({
-                index: pipeIndex,
-                startX: pipeStart,
-                endX: pipeEnd,
-                length: roundedLength
-            });
+            pipes.push({ index: pipeIndex, startX: pipeStart, endX: roundedEnd, length: roundedLength });
             break;
         }
 
-        // Not the last pipe - need a connector after it
-        // First: round pipe length to nearest 100mm
         let roundedLength = roundTo100(pipeEnd - pipeStart);
         pipeEnd = pipeStart + roundedLength;
-
-        // The connector center will be at pipeEnd + pipeGap/2
         let connectorCenter = pipeEnd + pipeGap / 2;
-
-        // Check for collision with support posts
-        // All adjustments are done in steps of 100mm to keep pipe lengths rounded
         let collisionUnresolved = false;
+
         if (checkConnectorCollision(connectorCenter, supportPosts, connectorLength, supportWidth, modules)) {
             let adjusted = false;
-
-            // Try adjustments in 100mm steps (both shorter and longer)
             for (let adj = 1; adj <= 30; adj++) {
-                // Try shortening by adj * 100mm
                 const shorterLength = roundedLength - adj * 100;
                 const shorterEnd = pipeStart + shorterLength;
                 const shorterConnCenter = shorterEnd + pipeGap / 2;
@@ -595,8 +892,6 @@ function calculatePipeSegments(supportPosts, modules, standardPipeLength, pipeGa
                     adjusted = true;
                     break;
                 }
-
-                // Try lengthening by adj * 100mm (if still within standard)
                 const longerLength = roundedLength + adj * 100;
                 if (longerLength <= standardPipeLength) {
                     const longerEnd = pipeStart + longerLength;
@@ -610,55 +905,14 @@ function calculatePipeSegments(supportPosts, modules, standardPipeLength, pipeGa
                     }
                 }
             }
-
-            // Track unresolved collision for warning
-            if (!adjusted) {
-                collisionUnresolved = true;
-            }
+            if (!adjusted) collisionUnresolved = true;
         }
 
-        pipes.push({
-            index: pipeIndex,
-            startX: pipeStart,
-            endX: pipeEnd,
-            length: roundedLength,
-            collisionUnresolved: collisionUnresolved
-        });
-
-        // Record connector
-        connectors.push({
-            index: connectors.length,
-            position: connectorCenter,
-            betweenPipes: [pipeIndex, pipeIndex + 1],
-            collisionUnresolved: collisionUnresolved
-        });
-
-        // Next pipe starts after the gap
+        pipes.push({ index: pipeIndex, startX: pipeStart, endX: pipeEnd, length: roundedLength, collisionUnresolved });
+        connectors.push({ index: connectors.length, position: connectorCenter, betweenPipes: [pipeIndex, pipeIndex + 1], collisionUnresolved });
         pipeStart = pipeEnd + pipeGap;
         pipeIndex++;
-
-        // Safety: prevent infinite loop
         if (pipeIndex > 20) break;
-    }
-
-    // Phase 2: Unify pipe lengths - handled by global unification in runCalculation.
-    // Basic local pass: try to unify the last pipe with other lengths.
-    if (pipes.length >= 2) {
-        const lastPipe = pipes[pipes.length - 1];
-        const otherLengths = new Set(pipes.slice(0, -1).map(p => p.length));
-
-        for (const targetLen of otherLengths) {
-            if (Math.abs(lastPipe.length - targetLen) > 0 && Math.abs(lastPipe.length - targetLen) <= 300) {
-                // Check if using targetLen for last pipe keeps overhang valid
-                const newEnd = lastPipe.startX + targetLen;
-                const newOverhang = newEnd - trackEnd;
-                if (newOverhang >= minOverhang && newOverhang <= maxOverhang && targetLen <= standardPipeLength) {
-                    lastPipe.length = targetLen;
-                    lastPipe.endX = newEnd;
-                    break;
-                }
-            }
-        }
     }
 
     return { pipes, connectors };
@@ -710,9 +964,9 @@ function unifyPipeLengths(pipeLayout, supportPosts, modules, targetLengths, pipe
             // Skip if already matches a target
             if (targetLengths.includes(currentLength)) continue;
 
-            // Find all candidate target lengths within +/-300mm tolerance, sorted by closeness
+            // Find all candidate target lengths within +/-500mm tolerance, sorted by closeness
             const candidates = targetLengths
-                .filter(t => Math.abs(t - currentLength) <= 300 && t <= standardPipeLength && t >= 1000)
+                .filter(t => Math.abs(t - currentLength) <= 500 && t <= standardPipeLength && t >= 1000)
                 .sort((a, b) => Math.abs(a - currentLength) - Math.abs(b - currentLength));
 
             if (candidates.length === 0) continue;
@@ -845,7 +1099,7 @@ function determineTargetLengths(allPipes, maxTypes) {
         // Find other lengths within 300mm that haven't been assigned yet
         for (const otherLen of uniqueLengths) {
             if (otherLen === len || assigned.has(otherLen)) continue;
-            if (Math.abs(otherLen - len) <= 300) {
+            if (Math.abs(otherLen - len) <= 500) {
                 cluster.members.push(otherLen);
                 cluster.totalCount += freqMap[otherLen];
                 assigned.add(otherLen);
@@ -869,9 +1123,9 @@ function determineTargetLengths(allPipes, maxTypes) {
         const membersByFreq = [...cluster.members].sort((a, b) => {
             const freqDiff = (freqMap[b] || 0) - (freqMap[a] || 0);
             if (freqDiff !== 0) return freqDiff;
-            // On tie, prefer the length that is reachable by more other members within 300mm
-            const aReach = cluster.members.filter(m => Math.abs(m - a) <= 300).length;
-            const bReach = cluster.members.filter(m => Math.abs(m - b) <= 300).length;
+            // On tie, prefer the length that is reachable by more other members within 500mm
+            const aReach = cluster.members.filter(m => Math.abs(m - a) <= 500).length;
+            const bReach = cluster.members.filter(m => Math.abs(m - b) <= 500).length;
             return bReach - aReach;
         });
         targets.push(membersByFreq[0]);
@@ -918,7 +1172,7 @@ function determineTargetLengthCandidates(allPipes, maxTypes) {
         const cluster = { members: [len], totalCount: freqMap[len] };
         for (const otherLen of uniqueLengths) {
             if (otherLen === len || assigned.has(otherLen)) continue;
-            if (Math.abs(otherLen - len) <= 300) {
+            if (Math.abs(otherLen - len) <= 500) {
                 cluster.members.push(otherLen);
                 cluster.totalCount += freqMap[otherLen];
                 assigned.add(otherLen);
@@ -1123,7 +1377,7 @@ function unifyAcrossVariants(allPipeSegments) {
  * @param {number} supportWidth - Support width
  * @returns {Array} Array of {type: 'error'|'warning'|'info', message}
  */
-function validateLayout(modules, supportPosts, pipeLayout, raster, connectorLength, supportWidth, minSpacing, maxSpacing) {
+function validateLayout(modules, supportPosts, pipeLayout, raster, connectorLength, supportWidth, minSpacing, maxSpacing, standardPipeLength) {
     const messages = [];
 
     if (modules.length === 0) {
@@ -1216,10 +1470,11 @@ function validateLayout(modules, supportPosts, pipeLayout, raster, connectorLeng
 
         // Check no pipe exceeds standard length
         for (const pipe of pipeLayout.pipes) {
-            if (pipe.length > CONFIG.standardPipeLength + 10) {
+            const maxLen = standardPipeLength || CONFIG.standardPipeLength;
+            if (pipe.length > maxLen + 10) {
                 messages.push({
                     type: 'error',
-                    message: `Rura #${pipe.index + 1} (${pipe.length}mm) przekracza standardowa dlugosc ${CONFIG.standardPipeLength}mm!`
+                    message: `Rura #${pipe.index + 1} (${pipe.length}mm) przekracza standardowa dlugosc ${maxLen}mm!`
                 });
             }
         }
@@ -1578,66 +1833,70 @@ function runCalculation(params) {
         params.pipeGapMotor, raster
     );
 
-    // Global pipe length unification: determine target lengths from both sides
-    // and try to reduce unique types to maxPipeTypes.
-    // Strategy: try multiple candidate target sets and pick the one that produces
-    // the fewest unique types (best unification result).
+    // Global pipe length unification: since the new algorithm already plans layouts
+    // to minimize types, we perform a lighter unification pass that tries to make
+    // the left and right sides use the same pipe types.
     const allPipesBeforeUnify = [...pipeLayoutRight.pipes, ...pipeLayoutLeft.pipes];
-    const targetCandidates = determineTargetLengthCandidates(allPipesBeforeUnify, params.maxPipeTypes);
+    const uniqueBeforeUnify = new Set(allPipesBeforeUnify.map(p => p.length)).size;
 
     let bestFinalRight = pipeLayoutRight;
     let bestFinalLeft = pipeLayoutLeft;
-    let bestUniqueCount = Infinity;
+    let bestUniqueCount = uniqueBeforeUnify;
 
-    for (const targetLengths of targetCandidates) {
-        // Deep-copy pipe layouts to try this target set without mutating
-        const tryRight = {
-            pipes: pipeLayoutRight.pipes.map(p => ({...p})),
-            connectors: pipeLayoutRight.connectors.map(c => ({...c}))
-        };
-        const tryLeft = {
-            pipes: pipeLayoutLeft.pipes.map(p => ({...p})),
-            connectors: pipeLayoutLeft.connectors.map(c => ({...c}))
-        };
+    // Only run unification if we have more unique types than allowed
+    if (uniqueBeforeUnify > params.maxPipeTypes) {
+        const targetCandidates = determineTargetLengthCandidates(allPipesBeforeUnify, params.maxPipeTypes);
 
-        // Apply unification with this target set
-        const unifiedRight = unifyPipeLengths(
-            tryRight, supportPostsRight, modulesRight,
-            targetLengths, params.pipeGap, params.connectorLength,
-            params.supportWidth, params.standardPipeLength
-        );
-        const unifiedLeft = unifyPipeLengths(
-            tryLeft, supportPostsLeft, modulesLeft,
-            targetLengths, params.pipeGap, params.connectorLength,
-            params.supportWidth, params.standardPipeLength
-        );
+        for (const targetLengths of targetCandidates) {
+            // Deep-copy pipe layouts to try this target set without mutating
+            const tryRight = {
+                pipes: pipeLayoutRight.pipes.map(p => ({...p})),
+                connectors: pipeLayoutRight.connectors.map(c => ({...c}))
+            };
+            const tryLeft = {
+                pipes: pipeLayoutLeft.pipes.map(p => ({...p})),
+                connectors: pipeLayoutLeft.connectors.map(c => ({...c}))
+            };
 
-        // Second pass with updated targets
-        const allPipesAfterFirst = [...unifiedRight.pipes, ...unifiedLeft.pipes];
-        const targetLengths2 = determineTargetLengths(allPipesAfterFirst, params.maxPipeTypes);
+            // Apply unification with this target set
+            const unifiedRight = unifyPipeLengths(
+                tryRight, supportPostsRight, modulesRight,
+                targetLengths, params.pipeGap, params.connectorLength,
+                params.supportWidth, params.standardPipeLength
+            );
+            const unifiedLeft = unifyPipeLengths(
+                tryLeft, supportPostsLeft, modulesLeft,
+                targetLengths, params.pipeGap, params.connectorLength,
+                params.supportWidth, params.standardPipeLength
+            );
 
-        const finalRight = unifyPipeLengths(
-            unifiedRight, supportPostsRight, modulesRight,
-            targetLengths2, params.pipeGap, params.connectorLength,
-            params.supportWidth, params.standardPipeLength
-        );
-        const finalLeft = unifyPipeLengths(
-            unifiedLeft, supportPostsLeft, modulesLeft,
-            targetLengths2, params.pipeGap, params.connectorLength,
-            params.supportWidth, params.standardPipeLength
-        );
+            // Second pass with updated targets
+            const allPipesAfterFirst = [...unifiedRight.pipes, ...unifiedLeft.pipes];
+            const targetLengths2 = determineTargetLengths(allPipesAfterFirst, params.maxPipeTypes);
 
-        const allFinal = [...finalRight.pipes, ...finalLeft.pipes];
-        const uniqueCount = new Set(allFinal.map(p => p.length)).size;
+            const finalRight = unifyPipeLengths(
+                unifiedRight, supportPostsRight, modulesRight,
+                targetLengths2, params.pipeGap, params.connectorLength,
+                params.supportWidth, params.standardPipeLength
+            );
+            const finalLeft = unifyPipeLengths(
+                unifiedLeft, supportPostsLeft, modulesLeft,
+                targetLengths2, params.pipeGap, params.connectorLength,
+                params.supportWidth, params.standardPipeLength
+            );
 
-        if (uniqueCount < bestUniqueCount) {
-            bestUniqueCount = uniqueCount;
-            bestFinalRight = finalRight;
-            bestFinalLeft = finalLeft;
+            const allFinal = [...finalRight.pipes, ...finalLeft.pipes];
+            const uniqueCount = new Set(allFinal.map(p => p.length)).size;
+
+            if (uniqueCount < bestUniqueCount) {
+                bestUniqueCount = uniqueCount;
+                bestFinalRight = finalRight;
+                bestFinalLeft = finalLeft;
+            }
+
+            // If we already achieved the target, no need to try more
+            if (bestUniqueCount <= params.maxPipeTypes) break;
         }
-
-        // If we already achieved the target, no need to try more
-        if (bestUniqueCount <= params.maxPipeTypes) break;
     }
 
     // Collect all unique pipe lengths for color coding
@@ -1647,14 +1906,29 @@ function runCalculation(params) {
     const pipeLengthTypes = [...uniqueLengths];
 
     // Validate
-    const warningsRight = validateLayout(modulesRight, supportPostsRight, bestFinalRight, raster, params.connectorLength, params.supportWidth, params.minSupportSpacing, params.maxSupportSpacing);
-    const warningsLeft = validateLayout(modulesLeft, supportPostsLeft, bestFinalLeft, raster, params.connectorLength, params.supportWidth, params.minSupportSpacing, params.maxSupportSpacing);
+    const warningsRight = validateLayout(modulesRight, supportPostsRight, bestFinalRight, raster, params.connectorLength, params.supportWidth, params.minSupportSpacing, params.maxSupportSpacing, params.standardPipeLength);
+    const warningsLeft = validateLayout(modulesLeft, supportPostsLeft, bestFinalLeft, raster, params.connectorLength, params.supportWidth, params.minSupportSpacing, params.maxSupportSpacing, params.standardPipeLength);
 
     // Combine
     const allWarnings = [
         ...warningsRight.map(w => ({ ...w, message: `[Prawa] ${w.message}` })),
         ...warningsLeft.map(w => ({ ...w, message: `[Lewa] ${w.message}` }))
     ];
+
+    // Add pipe types info message
+    const pipeTypesAchieved = pipeLengthTypes.length;
+    const pipeTypesTarget = params.maxPipeTypes;
+    if (pipeTypesAchieved <= pipeTypesTarget) {
+        allWarnings.push({
+            type: 'info',
+            message: `Typy rur: ${pipeTypesAchieved} (cel: max ${pipeTypesTarget}) - OK`
+        });
+    } else {
+        allWarnings.push({
+            type: 'warning',
+            message: `Typy rur: ${pipeTypesAchieved} (cel: max ${pipeTypesTarget}) - nie udalo sie osiagnac celu. Sprobuj zmienic parametry.`
+        });
+    }
 
     return {
         params,
@@ -1999,7 +2273,8 @@ function renderSummaryTable(results) {
         ['Liczba slupkow', `${totalSupports}`],
         ['Liczba rur', `${totalPipes}`],
         ['Liczba zlaczek', `${totalConnectors}`],
-        ['Unikalne dlugosci rur', `${results.pipeLengthTypes.length}`],
+        ['Unikalne dlugosci rur', `${results.pipeLengthTypes.length} (cel: max ${results.params.maxPipeTypes})${results.pipeLengthTypes.length <= results.params.maxPipeTypes ? ' ✓' : ' ✗ przekroczono!'}`],
+        ['Typy dlugosci rur', `${results.pipeLengthTypes.map(t => t + 'mm').join(', ')}`],
         ['Min. rozstaw podpor', `${results.params.minSupportSpacing} mm`],
         ['Max. rozstaw podpor', `${results.params.maxSupportSpacing} mm`],
         ['Dopuszczalne rozstawy', `${getValidSpacings(raster, results.params.minSupportSpacing, results.params.maxSupportSpacing).map(s => s + 'mm (' + Math.round(s / raster) + 'r)').join(', ') || 'BRAK - zmien zakres!'}`]

@@ -2,7 +2,7 @@
   "id": "FEAT-001",
   "type": "feat",
   "description": "Create the complete photovoltaic tracker calculator application with calculation engine, input UI, visualization canvas, and BOM output table. This is a greenfield single-page application split into 3 files: index.html, style.css, and script.js.",
-  "status": "completed",
+  "status": "in_progress",
   "steps": [
     "Create index.html with the page structure: (1) Header/title, (2) Input panel with fields for module width, dilation, modules left, modules right, plus a section to manage multiple tracker variants for pipe optimization, (3) Canvas/SVG area for visualization, (4) Output/BOM table area, (5) Warnings/validation messages area",
     "Create style.css with responsive layout: input panel on left/top, visualization takes main area with scrollable/zoomable canvas, output table below. Use a clean modern design suitable for engineering tools. Color-code different pipe length types.",
