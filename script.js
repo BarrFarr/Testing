@@ -22,7 +22,8 @@ const CONFIG = {
     connectorLength: 300,    // Connector length centered on pipe gap
     supportWidth: 250,       // Support post width in mm
     minSupportSpacing: 2600, // Minimum support post spacing in mm
-    maxSupportSpacing: 6600  // Maximum support post spacing in mm
+    maxSupportSpacing: 6600, // Maximum support post spacing in mm
+    maxPipeTypes: 3          // Maximum number of unique pipe length types
 };
 
 // Color palette for pipe length types
@@ -640,62 +641,324 @@ function calculatePipeSegments(supportPosts, modules, standardPipeLength, pipeGa
         if (pipeIndex > 20) break;
     }
 
-    // Phase 2: Unify pipe lengths - try to match similar lengths to reduce unique types.
-    // For the last pipe: if its length differs from any other pipe by <= 200mm,
-    // try to adjust it to match that other pipe's length (check overhang still valid).
+    // Phase 2: Unify pipe lengths - handled by global unification in runCalculation.
+    // Basic local pass: try to unify the last pipe with other lengths.
     if (pipes.length >= 2) {
         const lastPipe = pipes[pipes.length - 1];
         const otherLengths = new Set(pipes.slice(0, -1).map(p => p.length));
 
         for (const targetLen of otherLengths) {
-            if (Math.abs(lastPipe.length - targetLen) > 0 && Math.abs(lastPipe.length - targetLen) <= 200) {
+            if (Math.abs(lastPipe.length - targetLen) > 0 && Math.abs(lastPipe.length - targetLen) <= 300) {
                 // Check if using targetLen for last pipe keeps overhang valid
                 const newEnd = lastPipe.startX + targetLen;
                 const newOverhang = newEnd - trackEnd;
                 if (newOverhang >= minOverhang && newOverhang <= maxOverhang && targetLen <= standardPipeLength) {
-                    // Update last pipe
                     lastPipe.length = targetLen;
                     lastPipe.endX = newEnd;
                     break;
                 }
             }
         }
+    }
 
-        // Also try to unify non-last pipes that differ by 100mm from each other
-        // by checking if the shorter one can be lengthened (connector still valid)
-        for (let i = 0; i < pipes.length - 1; i++) {
-            for (let j = i + 1; j < pipes.length - 1; j++) {
-                const diff = Math.abs(pipes[i].length - pipes[j].length);
-                if (diff === 100) {
-                    // Try to make the shorter one match the longer one
-                    const shorter = pipes[i].length < pipes[j].length ? i : j;
-                    const longer = pipes[i].length < pipes[j].length ? j : i;
-                    const targetLength = pipes[longer].length;
-                    const newEnd = pipes[shorter].startX + targetLength;
+    return { pipes, connectors };
+}
+
+/**
+ * Global pipe length unification algorithm.
+ * After initial layout is complete for both sides, this function tries to
+ * reduce the number of unique pipe length types to at most maxPipeTypes.
+ *
+ * Strategy:
+ * 1. Collect all pipe lengths from both sides.
+ * 2. Identify "target" lengths by clustering and picking the most common per cluster.
+ * 3. For each pipe not matching a target, try adjusting it (within +/-300mm, in 100mm steps)
+ *    to match one of the target lengths, verifying no connector collisions are introduced.
+ * 4. After adjusting a pipe, cascade the change to subsequent pipes (shift their start positions).
+ * 5. Repeat until convergence or the max types limit is achieved.
+ *
+ * @param {object} pipeLayout - { pipes: [...], connectors: [...] }
+ * @param {Array} supportPosts - Support posts for this side
+ * @param {Array} modules - Module positions for this side
+ * @param {Array} targetLengths - Array of preferred target lengths (sorted by frequency)
+ * @param {number} pipeGap - Gap between pipes
+ * @param {number} connectorLength - Connector length
+ * @param {number} supportWidth - Support post width
+ * @param {number} standardPipeLength - Maximum allowed pipe length
+ * @returns {object} Updated pipeLayout with unified lengths
+ */
+function unifyPipeLengths(pipeLayout, supportPosts, modules, targetLengths, pipeGap, connectorLength, supportWidth, standardPipeLength) {
+    const pipes = pipeLayout.pipes;
+    const connectors = pipeLayout.connectors;
+
+    if (pipes.length === 0 || targetLengths.length === 0) return pipeLayout;
+
+    const lastModule = modules[modules.length - 1];
+    const trackEnd = lastModule.absOuterEdge;
+    const minOverhang = 100;
+    const maxOverhang = 300;
+
+    // Multiple passes for iterative convergence
+    for (let pass = 0; pass < 3; pass++) {
+        let changed = false;
+
+        // Try to unify each pipe to a target length
+        for (let pipeIdx = 0; pipeIdx < pipes.length; pipeIdx++) {
+            const pipe = pipes[pipeIdx];
+            const currentLength = pipe.length;
+
+            // Skip if already matches a target
+            if (targetLengths.includes(currentLength)) continue;
+
+            // Find all candidate target lengths within +/-300mm tolerance, sorted by closeness
+            const candidates = targetLengths
+                .filter(t => Math.abs(t - currentLength) <= 300 && t <= standardPipeLength && t >= 1000)
+                .sort((a, b) => Math.abs(a - currentLength) - Math.abs(b - currentLength));
+
+            if (candidates.length === 0) continue;
+
+            const isLastPipe = (pipeIdx === pipes.length - 1);
+
+            let unified = false;
+            for (const candidate of candidates) {
+                if (isLastPipe) {
+                    // For last pipe: check overhang constraint
+                    const newEnd = pipe.startX + candidate;
+                    const newOverhang = newEnd - trackEnd;
+                    if (newOverhang >= minOverhang && newOverhang <= maxOverhang) {
+                        pipe.length = candidate;
+                        pipe.endX = newEnd;
+                        unified = true;
+                        changed = true;
+                        break;
+                    }
+                } else {
+                    // For non-last pipes: check connector collision after adjustment
+                    const newEnd = pipe.startX + candidate;
                     const newConnCenter = newEnd + pipeGap / 2;
 
-                    if (targetLength <= standardPipeLength &&
-                        !checkConnectorCollision(newConnCenter, supportPosts, connectorLength, supportWidth, modules)) {
-                        pipes[shorter].length = targetLength;
-                        pipes[shorter].endX = newEnd;
-                        // Update connector position
-                        if (connectors[shorter]) {
-                            connectors[shorter].position = newConnCenter;
-                        }
-                        // Update next pipe's start
-                        if (shorter + 1 < pipes.length) {
-                            const nextStart = newEnd + pipeGap;
-                            const lengthDiff = nextStart - pipes[shorter + 1].startX;
-                            pipes[shorter + 1].startX = nextStart;
-                            pipes[shorter + 1].endX = nextStart + pipes[shorter + 1].length;
+                    if (!checkConnectorCollision(newConnCenter, supportPosts, connectorLength, supportWidth, modules)) {
+                        // Check that the cascade won't break last pipe overhang
+                        const oldEnd = pipe.endX;
+                        const shift = newEnd - oldEnd;
+
+                        // Verify last pipe overhang after cascade
+                        const lastPipe = pipes[pipes.length - 1];
+                        const newLastEnd = lastPipe.endX + shift;
+                        const lastOverhang = newLastEnd - trackEnd;
+
+                        if (lastOverhang >= minOverhang && lastOverhang <= maxOverhang) {
+                            // Also verify all subsequent connectors won't collide after cascade
+                            let cascadeValid = true;
+                            for (let j = pipeIdx + 1; j < connectors.length; j++) {
+                                const newConnPos = connectors[j].position + shift;
+                                if (checkConnectorCollision(newConnPos, supportPosts, connectorLength, supportWidth, modules)) {
+                                    cascadeValid = false;
+                                    break;
+                                }
+                            }
+
+                            if (cascadeValid) {
+                                // Apply the change and cascade
+                                pipe.length = candidate;
+                                pipe.endX = newEnd;
+
+                                if (connectors[pipeIdx]) {
+                                    connectors[pipeIdx].position = newConnCenter;
+                                }
+
+                                // Cascade: shift all subsequent pipes
+                                if (Math.abs(shift) > 0) {
+                                    for (let j = pipeIdx + 1; j < pipes.length; j++) {
+                                        pipes[j].startX += shift;
+                                        pipes[j].endX += shift;
+                                    }
+                                    for (let j = pipeIdx + 1; j < connectors.length; j++) {
+                                        connectors[j].position += shift;
+                                    }
+                                }
+
+                                unified = true;
+                                changed = true;
+                                break;
+                            }
                         }
                     }
                 }
             }
         }
+
+        if (!changed) break; // No progress, stop iterating
+    }
+
+    // Verify no collisions were introduced
+    for (let i = 0; i < connectors.length; i++) {
+        if (checkConnectorCollision(connectors[i].position, supportPosts, connectorLength, supportWidth, modules)) {
+            connectors[i].collisionUnresolved = true;
+        }
     }
 
     return { pipes, connectors };
+}
+
+/**
+ * Determine target pipe lengths by clustering all lengths and selecting
+ * the best representatives, limited to maxPipeTypes.
+ * Uses wider tolerance (300mm) for grouping similar lengths.
+ * For each cluster, tries all member lengths as potential representatives
+ * and picks the one that maximizes successful unification.
+ *
+ * @param {Array} allPipes - Array of all pipe objects from both sides
+ * @param {number} maxTypes - Maximum number of unique pipe length types
+ * @returns {Array} Array of target lengths, sorted by frequency (most common first)
+ */
+function determineTargetLengths(allPipes, maxTypes) {
+    if (allPipes.length === 0) return [];
+
+    // Count frequency of each length
+    const freqMap = {};
+    for (const pipe of allPipes) {
+        freqMap[pipe.length] = (freqMap[pipe.length] || 0) + 1;
+    }
+
+    // Get unique lengths sorted by frequency (descending), then by length (descending)
+    const uniqueLengths = Object.keys(freqMap).map(Number).sort((a, b) => {
+        const freqDiff = freqMap[b] - freqMap[a];
+        if (freqDiff !== 0) return freqDiff;
+        return b - a; // prefer longer pipes on tie
+    });
+
+    if (uniqueLengths.length <= maxTypes) {
+        return uniqueLengths;
+    }
+
+    // Cluster lengths within 300mm tolerance, starting with most frequent
+    const clusters = [];
+    const assigned = new Set();
+
+    for (const len of uniqueLengths) {
+        if (assigned.has(len)) continue;
+
+        // Start a new cluster with this length as representative
+        const cluster = { representative: len, members: [len], totalCount: freqMap[len] };
+
+        // Find other lengths within 300mm that haven't been assigned yet
+        for (const otherLen of uniqueLengths) {
+            if (otherLen === len || assigned.has(otherLen)) continue;
+            if (Math.abs(otherLen - len) <= 300) {
+                cluster.members.push(otherLen);
+                cluster.totalCount += freqMap[otherLen];
+                assigned.add(otherLen);
+            }
+        }
+
+        assigned.add(len);
+        clusters.push(cluster);
+    }
+
+    // Sort clusters by total count (descending) - prefer most-used groups
+    clusters.sort((a, b) => b.totalCount - a.totalCount);
+
+    // Take up to maxTypes clusters
+    // For each selected cluster, consider all member lengths as potential representatives
+    // Pick the member that covers the most pipes (i.e., most frequent in the cluster)
+    const targets = [];
+    for (let i = 0; i < Math.min(maxTypes, clusters.length); i++) {
+        const cluster = clusters[i];
+        // Sort members by frequency descending, then by how many other members they're close to
+        const membersByFreq = [...cluster.members].sort((a, b) => {
+            const freqDiff = (freqMap[b] || 0) - (freqMap[a] || 0);
+            if (freqDiff !== 0) return freqDiff;
+            // On tie, prefer the length that is reachable by more other members within 300mm
+            const aReach = cluster.members.filter(m => Math.abs(m - a) <= 300).length;
+            const bReach = cluster.members.filter(m => Math.abs(m - b) <= 300).length;
+            return bReach - aReach;
+        });
+        targets.push(membersByFreq[0]);
+    }
+
+    return targets;
+}
+
+/**
+ * Generate multiple candidate target length sets for the optimizer to try.
+ * For each cluster with multiple members, generates combinations using different
+ * members as the representative. This allows the optimizer to find the best
+ * representative that avoids connector collisions.
+ *
+ * @param {Array} allPipes - Array of all pipe objects from both sides
+ * @param {number} maxTypes - Maximum number of unique pipe length types
+ * @returns {Array<Array>} Array of candidate target length arrays to try
+ */
+function determineTargetLengthCandidates(allPipes, maxTypes) {
+    if (allPipes.length === 0) return [[]];
+
+    // Count frequency of each length
+    const freqMap = {};
+    for (const pipe of allPipes) {
+        freqMap[pipe.length] = (freqMap[pipe.length] || 0) + 1;
+    }
+
+    const uniqueLengths = Object.keys(freqMap).map(Number).sort((a, b) => {
+        const freqDiff = freqMap[b] - freqMap[a];
+        if (freqDiff !== 0) return freqDiff;
+        return b - a;
+    });
+
+    if (uniqueLengths.length <= maxTypes) {
+        return [uniqueLengths];
+    }
+
+    // Cluster lengths within 300mm tolerance
+    const clusters = [];
+    const assigned = new Set();
+
+    for (const len of uniqueLengths) {
+        if (assigned.has(len)) continue;
+        const cluster = { members: [len], totalCount: freqMap[len] };
+        for (const otherLen of uniqueLengths) {
+            if (otherLen === len || assigned.has(otherLen)) continue;
+            if (Math.abs(otherLen - len) <= 300) {
+                cluster.members.push(otherLen);
+                cluster.totalCount += freqMap[otherLen];
+                assigned.add(otherLen);
+            }
+        }
+        assigned.add(len);
+        clusters.push(cluster);
+    }
+
+    // Sort clusters by total count descending
+    clusters.sort((a, b) => b.totalCount - a.totalCount);
+
+    // Select top maxTypes clusters
+    const selectedClusters = clusters.slice(0, Math.min(maxTypes, clusters.length));
+
+    // Generate candidate combinations: for each cluster, try each member as representative
+    // Limit total combinations to prevent excessive computation
+    const maxCombinations = 8;
+    const candidates = [];
+
+    // Start with the default (most frequent member per cluster)
+    const defaultTargets = selectedClusters.map(c => {
+        const sorted = [...c.members].sort((a, b) => (freqMap[b] || 0) - (freqMap[a] || 0));
+        return sorted[0];
+    });
+    candidates.push(defaultTargets);
+
+    // For each cluster that has multiple members, try alternative representatives
+    for (let ci = 0; ci < selectedClusters.length; ci++) {
+        const cluster = selectedClusters[ci];
+        if (cluster.members.length <= 1) continue;
+
+        for (let mi = 1; mi < cluster.members.length && candidates.length < maxCombinations; mi++) {
+            const altTargets = [...defaultTargets];
+            altTargets[ci] = cluster.members[mi];
+            candidates.push(altTargets);
+        }
+    }
+
+    return candidates;
 }
 
 // ============================================================
@@ -1276,7 +1539,8 @@ function readInputs() {
         connectorLength: parseVal('connectorLength', CONFIG.connectorLength),
         supportWidth: parseVal('supportWidth', CONFIG.supportWidth),
         minSupportSpacing: parseVal('minSupportSpacing', CONFIG.minSupportSpacing),
-        maxSupportSpacing: parseVal('maxSupportSpacing', CONFIG.maxSupportSpacing)
+        maxSupportSpacing: parseVal('maxSupportSpacing', CONFIG.maxSupportSpacing),
+        maxPipeTypes: parseVal('maxPipeTypes', CONFIG.maxPipeTypes)
     };
 }
 
@@ -1314,15 +1578,77 @@ function runCalculation(params) {
         params.pipeGapMotor, raster
     );
 
+    // Global pipe length unification: determine target lengths from both sides
+    // and try to reduce unique types to maxPipeTypes.
+    // Strategy: try multiple candidate target sets and pick the one that produces
+    // the fewest unique types (best unification result).
+    const allPipesBeforeUnify = [...pipeLayoutRight.pipes, ...pipeLayoutLeft.pipes];
+    const targetCandidates = determineTargetLengthCandidates(allPipesBeforeUnify, params.maxPipeTypes);
+
+    let bestFinalRight = pipeLayoutRight;
+    let bestFinalLeft = pipeLayoutLeft;
+    let bestUniqueCount = Infinity;
+
+    for (const targetLengths of targetCandidates) {
+        // Deep-copy pipe layouts to try this target set without mutating
+        const tryRight = {
+            pipes: pipeLayoutRight.pipes.map(p => ({...p})),
+            connectors: pipeLayoutRight.connectors.map(c => ({...c}))
+        };
+        const tryLeft = {
+            pipes: pipeLayoutLeft.pipes.map(p => ({...p})),
+            connectors: pipeLayoutLeft.connectors.map(c => ({...c}))
+        };
+
+        // Apply unification with this target set
+        const unifiedRight = unifyPipeLengths(
+            tryRight, supportPostsRight, modulesRight,
+            targetLengths, params.pipeGap, params.connectorLength,
+            params.supportWidth, params.standardPipeLength
+        );
+        const unifiedLeft = unifyPipeLengths(
+            tryLeft, supportPostsLeft, modulesLeft,
+            targetLengths, params.pipeGap, params.connectorLength,
+            params.supportWidth, params.standardPipeLength
+        );
+
+        // Second pass with updated targets
+        const allPipesAfterFirst = [...unifiedRight.pipes, ...unifiedLeft.pipes];
+        const targetLengths2 = determineTargetLengths(allPipesAfterFirst, params.maxPipeTypes);
+
+        const finalRight = unifyPipeLengths(
+            unifiedRight, supportPostsRight, modulesRight,
+            targetLengths2, params.pipeGap, params.connectorLength,
+            params.supportWidth, params.standardPipeLength
+        );
+        const finalLeft = unifyPipeLengths(
+            unifiedLeft, supportPostsLeft, modulesLeft,
+            targetLengths2, params.pipeGap, params.connectorLength,
+            params.supportWidth, params.standardPipeLength
+        );
+
+        const allFinal = [...finalRight.pipes, ...finalLeft.pipes];
+        const uniqueCount = new Set(allFinal.map(p => p.length)).size;
+
+        if (uniqueCount < bestUniqueCount) {
+            bestUniqueCount = uniqueCount;
+            bestFinalRight = finalRight;
+            bestFinalLeft = finalLeft;
+        }
+
+        // If we already achieved the target, no need to try more
+        if (bestUniqueCount <= params.maxPipeTypes) break;
+    }
+
     // Collect all unique pipe lengths for color coding
-    const allPipes = [...pipeLayoutRight.pipes, ...pipeLayoutLeft.pipes];
+    const allPipes = [...bestFinalRight.pipes, ...bestFinalLeft.pipes];
     const uniqueLengths = [...new Set(allPipes.map(p => p.length))].sort((a, b) => a - b);
     // Since all pipes are now multiples of 100mm, use exact match for type grouping
     const pipeLengthTypes = [...uniqueLengths];
 
     // Validate
-    const warningsRight = validateLayout(modulesRight, supportPostsRight, pipeLayoutRight, raster, params.connectorLength, params.supportWidth, params.minSupportSpacing, params.maxSupportSpacing);
-    const warningsLeft = validateLayout(modulesLeft, supportPostsLeft, pipeLayoutLeft, raster, params.connectorLength, params.supportWidth, params.minSupportSpacing, params.maxSupportSpacing);
+    const warningsRight = validateLayout(modulesRight, supportPostsRight, bestFinalRight, raster, params.connectorLength, params.supportWidth, params.minSupportSpacing, params.maxSupportSpacing);
+    const warningsLeft = validateLayout(modulesLeft, supportPostsLeft, bestFinalLeft, raster, params.connectorLength, params.supportWidth, params.minSupportSpacing, params.maxSupportSpacing);
 
     // Combine
     const allWarnings = [
@@ -1337,8 +1663,8 @@ function runCalculation(params) {
         modulesLeft,
         supportPostsRight,
         supportPostsLeft,
-        pipeLayoutRight,
-        pipeLayoutLeft,
+        pipeLayoutRight: bestFinalRight,
+        pipeLayoutLeft: bestFinalLeft,
         pipeLengthTypes,
         warnings: allWarnings,
         supportWidth: params.supportWidth,
