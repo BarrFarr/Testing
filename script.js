@@ -20,7 +20,9 @@ const CONFIG = {
     standardPipeLength: 12000, // Standard pipe length in mm
     pipeGap: 10,             // Gap between consecutive pipes (connector sits here)
     connectorLength: 300,    // Connector length centered on pipe gap
-    supportWidth: 250        // Support post width in mm
+    supportWidth: 250,       // Support post width in mm
+    minSupportSpacing: 2600, // Minimum support post spacing in mm
+    maxSupportSpacing: 6600  // Maximum support post spacing in mm
 };
 
 // Color palette for pipe length types
@@ -101,16 +103,18 @@ function roundTo100(value) {
 }
 
 /**
- * Maximum allowed support post spacing in mm.
- */
-const MAX_SPACING = 6600;
-
-/**
  * Calculate spacing value for a given type and raster.
- * Clamped to MAX_SPACING (6600mm) regardless of raster calculation.
+ * Clamped between minSpacing and maxSpacing.
+ * @param {string} type - Spacing type key (A, B, C)
+ * @param {number} raster - Module raster (width + dilation)
+ * @param {number} [minSpacing] - Minimum allowed spacing (default: CONFIG.minSupportSpacing)
+ * @param {number} [maxSpacing] - Maximum allowed spacing (default: CONFIG.maxSupportSpacing)
  */
-function getSpacing(type, raster) {
-    return Math.min(roundTo100(SPACING_TYPES[type].multiplier * raster), MAX_SPACING);
+function getSpacing(type, raster, minSpacing, maxSpacing) {
+    const min = minSpacing !== undefined ? minSpacing : CONFIG.minSupportSpacing;
+    const max = maxSpacing !== undefined ? maxSpacing : CONFIG.maxSupportSpacing;
+    const raw = roundTo100(SPACING_TYPES[type].multiplier * raster);
+    return Math.max(min, Math.min(raw, max));
 }
 
 /**
@@ -138,19 +142,21 @@ function findNearestModule(absPosition, modules) {
  * Posts are placed working outward from motor.
  * @param {Array} modules - Module positions for this side (from calculateModulePositions)
  * @param {number} raster - Module raster (width + dilation)
+ * @param {number} [minSpacing] - Minimum allowed support spacing
+ * @param {number} [maxSpacing] - Maximum allowed support spacing
  * @returns {Array} Array of support post objects
  */
-function calculateSupportPosts(modules, raster) {
+function calculateSupportPosts(modules, raster, minSpacing, maxSpacing) {
     if (modules.length === 0) return [];
 
     const numModules = modules.length;
     const lastModuleCenter = modules[numModules - 1].absCenter;
     const tolerance = raster / 3;
 
-    // Calculate spacing values
-    const spacingA = getSpacing('A', raster);
-    const spacingB = getSpacing('B', raster);
-    const spacingC = getSpacing('C', raster);
+    // Calculate spacing values using min/max constraints
+    const spacingA = getSpacing('A', raster, minSpacing, maxSpacing);
+    const spacingB = getSpacing('B', raster, minSpacing, maxSpacing);
+    const spacingC = getSpacing('C', raster, minSpacing, maxSpacing);
 
     // Determine the pattern based on number of modules
     // Goal: cover from motor to last module center using A, B, C spacings
@@ -871,7 +877,7 @@ function unifyAcrossVariants(allPipeSegments) {
  * @param {number} supportWidth - Support width
  * @returns {Array} Array of {type: 'error'|'warning'|'info', message}
  */
-function validateLayout(modules, supportPosts, pipeLayout, raster, connectorLength, supportWidth) {
+function validateLayout(modules, supportPosts, pipeLayout, raster, connectorLength, supportWidth, minSpacing, maxSpacing) {
     const messages = [];
 
     if (modules.length === 0) {
@@ -938,7 +944,7 @@ function validateLayout(modules, supportPosts, pipeLayout, raster, connectorLeng
     }
 
     // Check support spacing types are valid
-    const validSpacings = [getSpacing('A', raster), getSpacing('B', raster), getSpacing('C', raster)];
+    const validSpacings = [getSpacing('A', raster, minSpacing, maxSpacing), getSpacing('B', raster, minSpacing, maxSpacing), getSpacing('C', raster, minSpacing, maxSpacing)];
     for (const post of supportPosts) {
         if (!validSpacings.includes(post.spacingFromPrevious)) {
             messages.push({
@@ -1260,7 +1266,9 @@ function readInputs() {
         standardPipeLength: parseVal('standardPipeLength', CONFIG.standardPipeLength),
         pipeGap: parseVal('pipeGap', CONFIG.pipeGap),
         connectorLength: parseVal('connectorLength', CONFIG.connectorLength),
-        supportWidth: parseVal('supportWidth', CONFIG.supportWidth)
+        supportWidth: parseVal('supportWidth', CONFIG.supportWidth),
+        minSupportSpacing: parseVal('minSupportSpacing', CONFIG.minSupportSpacing),
+        maxSupportSpacing: parseVal('maxSupportSpacing', CONFIG.maxSupportSpacing)
     };
 }
 
@@ -1281,8 +1289,8 @@ function runCalculation(params) {
     );
 
     // Calculate support post layout for both sides
-    const supportPostsRight = calculateSupportPosts(modulesRight, raster);
-    const supportPostsLeft = calculateSupportPosts(modulesLeft, raster);
+    const supportPostsRight = calculateSupportPosts(modulesRight, raster, params.minSupportSpacing, params.maxSupportSpacing);
+    const supportPostsLeft = calculateSupportPosts(modulesLeft, raster, params.minSupportSpacing, params.maxSupportSpacing);
 
     // Calculate pipe segments for both sides
     const pipeLayoutRight = calculatePipeSegments(
@@ -1305,8 +1313,8 @@ function runCalculation(params) {
     const pipeLengthTypes = [...uniqueLengths];
 
     // Validate
-    const warningsRight = validateLayout(modulesRight, supportPostsRight, pipeLayoutRight, raster, params.connectorLength, params.supportWidth);
-    const warningsLeft = validateLayout(modulesLeft, supportPostsLeft, pipeLayoutLeft, raster, params.connectorLength, params.supportWidth);
+    const warningsRight = validateLayout(modulesRight, supportPostsRight, pipeLayoutRight, raster, params.connectorLength, params.supportWidth, params.minSupportSpacing, params.maxSupportSpacing);
+    const warningsLeft = validateLayout(modulesLeft, supportPostsLeft, pipeLayoutLeft, raster, params.connectorLength, params.supportWidth, params.minSupportSpacing, params.maxSupportSpacing);
 
     // Combine
     const allWarnings = [
@@ -1658,9 +1666,11 @@ function renderSummaryTable(results) {
         ['Liczba rur', `${totalPipes}`],
         ['Liczba zlaczek', `${totalConnectors}`],
         ['Unikalne dlugosci rur', `${results.pipeLengthTypes.length}`],
-        ['Rozstaw A', `${getSpacing('A', raster)} mm (${SPACING_TYPES.A.multiplier} x raster)`],
-        ['Rozstaw B', `${getSpacing('B', raster)} mm (${SPACING_TYPES.B.multiplier} x raster)`],
-        ['Rozstaw C', `${getSpacing('C', raster)} mm (${SPACING_TYPES.C.multiplier} x raster)`]
+        ['Min. rozstaw podpor', `${results.params.minSupportSpacing} mm`],
+        ['Max. rozstaw podpor', `${results.params.maxSupportSpacing} mm`],
+        ['Rozstaw A', `${getSpacing('A', raster, results.params.minSupportSpacing, results.params.maxSupportSpacing)} mm (${SPACING_TYPES.A.multiplier} x raster)`],
+        ['Rozstaw B', `${getSpacing('B', raster, results.params.minSupportSpacing, results.params.maxSupportSpacing)} mm (${SPACING_TYPES.B.multiplier} x raster)`],
+        ['Rozstaw C', `${getSpacing('C', raster, results.params.minSupportSpacing, results.params.maxSupportSpacing)} mm (${SPACING_TYPES.C.multiplier} x raster)`]
     ];
 
     for (const [param, value] of rows) {
