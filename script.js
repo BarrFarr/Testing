@@ -104,24 +104,64 @@ function roundTo100(value) {
 }
 
 /**
- * Calculate all valid support spacings as multiples of raster that fit within [minSpacing, maxSpacing].
- * Each valid spacing = n * raster, guaranteeing posts land on module centers.
+ * Calculate all valid support spacings as multiples of raster within the range
+ * defined by the nearest raster multiples to minSpacing and maxSpacing.
+ * Min/max are treated as orientation values, not hard limits.
+ * The algorithm finds the closest raster multiple to min (lower bound) and
+ * the closest raster multiple to max (upper bound), then returns all multiples in between.
+ *
+ * Example: raster=1332, min=2600, max=6600
+ *   Closest multiple to 2600: 2*1332=2664 (closer than 1*1332=1332)
+ *   Closest multiple to 6600: 5*1332=6660 (closer than 4*1332=5328)
+ *   Result: [2664, 3996, 5328, 6660]
+ *
  * @param {number} raster - Module raster (width + dilation)
- * @param {number} [minSpacing] - Minimum allowed spacing (default: CONFIG.minSupportSpacing)
- * @param {number} [maxSpacing] - Maximum allowed spacing (default: CONFIG.maxSupportSpacing)
+ * @param {number} [minSpacing] - Orientation minimum spacing (default: CONFIG.minSupportSpacing)
+ * @param {number} [maxSpacing] - Orientation maximum spacing (default: CONFIG.maxSupportSpacing)
  * @returns {Array<number>} Sorted array of valid spacings (ascending), each a multiple of raster
  */
 function getValidSpacings(raster, minSpacing, maxSpacing) {
     const min = minSpacing !== undefined ? minSpacing : CONFIG.minSupportSpacing;
     const max = maxSpacing !== undefined ? maxSpacing : CONFIG.maxSupportSpacing;
     const validSpacings = [];
-    // Find all n where n * raster >= min AND n * raster <= max
-    const nMin = Math.ceil(min / raster);
-    const nMax = Math.floor(max / raster);
+
+    // Find the closest raster multiple to min (nearest n where n*raster is closest to min)
+    const nMinFloor = Math.floor(min / raster);
+    const nMinCeil = Math.ceil(min / raster);
+    let nMin;
+    if (nMinFloor < 1) {
+        nMin = nMinCeil < 1 ? 1 : nMinCeil;
+    } else {
+        // Pick whichever is closer to min
+        const distFloor = Math.abs(nMinFloor * raster - min);
+        const distCeil = Math.abs(nMinCeil * raster - min);
+        nMin = distFloor <= distCeil ? nMinFloor : nMinCeil;
+        if (nMin < 1) nMin = 1;
+    }
+
+    // Find the closest raster multiple to max (nearest n where n*raster is closest to max)
+    const nMaxFloor = Math.floor(max / raster);
+    const nMaxCeil = Math.ceil(max / raster);
+    let nMax;
+    if (nMaxFloor < 1) {
+        nMax = nMaxCeil < 1 ? 1 : nMaxCeil;
+    } else {
+        // Pick whichever is closer to max
+        const distFloor = Math.abs(nMaxFloor * raster - max);
+        const distCeil = Math.abs(nMaxCeil * raster - max);
+        nMax = distFloor <= distCeil ? nMaxFloor : nMaxCeil;
+        if (nMax < 1) nMax = 1;
+    }
+
+    // Ensure nMin <= nMax (swap if orientation values crossed)
+    if (nMin > nMax) {
+        const tmp = nMin;
+        nMin = nMax;
+        nMax = tmp;
+    }
+
     for (let n = nMin; n <= nMax; n++) {
-        if (n >= 1) {
-            validSpacings.push(n * raster);
-        }
+        validSpacings.push(n * raster);
     }
     return validSpacings;
 }
@@ -234,15 +274,20 @@ function calculateSupportPosts(modules, raster, minSpacing, maxSpacing) {
     const validJumps = validSpacings.map(s => Math.round(s / raster));
 
     // For the first post from motor, the distance is firstModuleCenter + moduleIndex * raster.
-    // We need firstModuleCenter + idx * raster to be in [min, max] (if min/max are specified).
+    // The first spacing (motor to first post) is an edge spacing - it can be smaller than min.
+    // We allow any module center that is within the valid spacing range OR smaller (edge case).
     const min = minSpacing !== undefined ? minSpacing : CONFIG.minSupportSpacing;
     const max = maxSpacing !== undefined ? maxSpacing : CONFIG.maxSupportSpacing;
 
-    // Find valid first module indices
+    // Use the largest valid spacing as upper bound for first post distance
+    const largestValidSpacing = validSpacings[validSpacings.length - 1];
+
+    // Find valid first module indices - first post can be at any distance up to
+    // the largest valid spacing. It's an edge post so it can be smaller than min.
     const validFirstIndices = [];
     for (let idx = 0; idx < numModules; idx++) {
         const dist = modules[idx].absCenter; // distance from motor (pos 0) to this module center
-        if (dist >= min && dist <= max) {
+        if (dist > 0 && dist <= largestValidSpacing) {
             validFirstIndices.push(idx);
         }
     }
@@ -254,8 +299,8 @@ function calculateSupportPosts(modules, raster, minSpacing, maxSpacing) {
         let bestDist = Infinity;
         for (let idx = 0; idx < numModules; idx++) {
             const dist = modules[idx].absCenter;
-            const deviation = Math.abs(dist - min) < Math.abs(dist - max) ? Math.abs(dist - min) : Math.abs(dist - max);
-            if (dist >= min * 0.8 && dist <= max * 1.2 && deviation < bestDist) {
+            const deviation = Math.abs(dist - min);
+            if (dist > 0 && deviation < bestDist) {
                 bestDist = deviation;
                 bestIdx = idx;
             }
@@ -1392,7 +1437,7 @@ function validateLayout(modules, supportPosts, pipeLayout, raster, connectorLeng
     if (validSpacings.length === 0) {
         messages.push({
             type: 'error',
-            message: `Zaden wielokrotnosc rastra (${raster}mm) nie miesci sie w zakresie [${minSpacing}mm, ${maxSpacing}mm]. Nie mozna rozmiesic slupkow na srodkach modulow. Zmien zakres min/max lub parametry modulu.`
+            message: `Zaden wielokrotnosc rastra (${raster}mm) nie jest dostepna w zakresie orientacyjnym [${minSpacing}mm, ${maxSpacing}mm]. Nie mozna rozmiesic slupkow na srodkach modulow. Zmien zakres min/max lub parametry modulu.`
         });
         return messages;
     }
@@ -1409,11 +1454,13 @@ function validateLayout(modules, supportPosts, pipeLayout, raster, connectorLeng
 
     // Check support spacings are valid multiples of raster within [min, max]
     const validSpacingSet = new Set(validSpacings.map(s => Math.round(s)));
-    for (const post of supportPosts) {
+    for (let postIdx = 0; postIdx < supportPosts.length; postIdx++) {
+        const post = supportPosts[postIdx];
         const spacing = Math.round(post.spacingFromPrevious);
         if (!validSpacingSet.has(spacing)) {
-            // Check if it's the first post from motor (special case - distance includes motorGap offset)
-            const isFirstPost = supportPosts.indexOf(post) === 0;
+            // Check if it's the first or last post (edge spacings can be smaller)
+            const isFirstPost = postIdx === 0;
+            const isLastPost = postIdx === supportPosts.length - 1;
             if (isFirstPost) {
                 // First post distance from motor may not be an exact raster multiple
                 // because it includes the motorGap/2 + moduleWidth/2 offset
@@ -1424,10 +1471,19 @@ function validateLayout(modules, supportPosts, pipeLayout, raster, connectorLeng
                         message: `Pierwszy slupek na pozycji ${Math.round(post.absPosition)}mm - rozstaw ${spacing}mm od motora nie jest standardowa wielokrotnoscia rastra, ale slupek jest na srodku modulu.`
                     });
                 }
+            } else if (isLastPost && spacing < validSpacings[0]) {
+                // Last post spacing can be smaller than min (edge spacing) - acceptable
+                // Only warn if it's not on a module center
+                if (post.distanceToModule > tolerance) {
+                    messages.push({
+                        type: 'warning',
+                        message: `Ostatni slupek na pozycji ${Math.round(post.absPosition)}mm - rozstaw ${spacing}mm jest mniejszy niz min, ale slupek nie jest dokladnie na srodku modulu.`
+                    });
+                }
             } else {
                 messages.push({
                     type: 'warning',
-                    message: `Slupek na pozycji ${Math.round(post.absPosition)}mm ma rozstaw ${spacing}mm, ktory nie jest wielokrotnoscia rastra w zakresie [${minSpacing}, ${maxSpacing}]mm.`
+                    message: `Slupek na pozycji ${Math.round(post.absPosition)}mm ma rozstaw ${spacing}mm, ktory nie jest wielokrotnoscia rastra w zakresie orientacyjnym [${minSpacing}, ${maxSpacing}]mm.`
                 });
             }
         }
@@ -2275,8 +2331,8 @@ function renderSummaryTable(results) {
         ['Liczba zlaczek', `${totalConnectors}`],
         ['Unikalne dlugosci rur', `${results.pipeLengthTypes.length} (cel: max ${results.params.maxPipeTypes})${results.pipeLengthTypes.length <= results.params.maxPipeTypes ? ' ✓' : ' ✗ przekroczono!'}`],
         ['Typy dlugosci rur', `${results.pipeLengthTypes.map(t => t + 'mm').join(', ')}`],
-        ['Min. rozstaw podpor', `${results.params.minSupportSpacing} mm`],
-        ['Max. rozstaw podpor', `${results.params.maxSupportSpacing} mm`],
+        ['Min. rozstaw podpor (orientacyjny)', `${results.params.minSupportSpacing} mm`],
+        ['Max. rozstaw podpor (orientacyjny)', `${results.params.maxSupportSpacing} mm`],
         ['Dopuszczalne rozstawy', `${getValidSpacings(raster, results.params.minSupportSpacing, results.params.maxSupportSpacing).map(s => s + 'mm (' + Math.round(s / raster) + 'r)').join(', ') || 'BRAK - zmien zakres!'}`]
     ];
 
