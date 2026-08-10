@@ -34,7 +34,7 @@ const PIPE_COLORS = [
     '#8b5cf6'  // purple
 ];
 
-// Spacing type definitions (multiplier of raster, rounded to nearest 100mm)
+// Legacy spacing type definitions (kept for label display only)
 const SPACING_TYPES = {
     A: { multiplier: 5, label: 'A (duzy)' },
     B: { multiplier: 4, label: 'B (sredni)' },
@@ -103,18 +103,51 @@ function roundTo100(value) {
 }
 
 /**
- * Calculate spacing value for a given type and raster.
- * Clamped between minSpacing and maxSpacing.
- * @param {string} type - Spacing type key (A, B, C)
+ * Calculate all valid support spacings as multiples of raster that fit within [minSpacing, maxSpacing].
+ * Each valid spacing = n * raster, guaranteeing posts land on module centers.
  * @param {number} raster - Module raster (width + dilation)
  * @param {number} [minSpacing] - Minimum allowed spacing (default: CONFIG.minSupportSpacing)
  * @param {number} [maxSpacing] - Maximum allowed spacing (default: CONFIG.maxSupportSpacing)
+ * @returns {Array<number>} Sorted array of valid spacings (ascending), each a multiple of raster
  */
-function getSpacing(type, raster, minSpacing, maxSpacing) {
+function getValidSpacings(raster, minSpacing, maxSpacing) {
     const min = minSpacing !== undefined ? minSpacing : CONFIG.minSupportSpacing;
     const max = maxSpacing !== undefined ? maxSpacing : CONFIG.maxSupportSpacing;
-    const raw = roundTo100(SPACING_TYPES[type].multiplier * raster);
-    return Math.max(min, Math.min(raw, max));
+    const validSpacings = [];
+    // Find all n where n * raster >= min AND n * raster <= max
+    const nMin = Math.ceil(min / raster);
+    const nMax = Math.floor(max / raster);
+    for (let n = nMin; n <= nMax; n++) {
+        if (n >= 1) {
+            validSpacings.push(n * raster);
+        }
+    }
+    return validSpacings;
+}
+
+/**
+ * Legacy getSpacing function - kept for backward compatibility in summary display.
+ * Now returns the raster multiple closest to the original type definition.
+ * @param {string} type - Spacing type key (A, B, C)
+ * @param {number} raster - Module raster (width + dilation)
+ * @param {number} [minSpacing] - Minimum allowed spacing
+ * @param {number} [maxSpacing] - Maximum allowed spacing
+ */
+function getSpacing(type, raster, minSpacing, maxSpacing) {
+    const validSpacings = getValidSpacings(raster, minSpacing, maxSpacing);
+    if (validSpacings.length === 0) return SPACING_TYPES[type].multiplier * raster;
+    const target = SPACING_TYPES[type].multiplier * raster;
+    // Find closest valid spacing to the target
+    let closest = validSpacings[0];
+    let minDist = Math.abs(target - closest);
+    for (const s of validSpacings) {
+        const dist = Math.abs(target - s);
+        if (dist < minDist) {
+            minDist = dist;
+            closest = s;
+        }
+    }
+    return closest;
 }
 
 /**
@@ -139,7 +172,8 @@ function findNearestModule(absPosition, modules) {
 /**
  * Calculate support post layout for one side.
  * Motor support is always at position 0.
- * Posts are placed working outward from motor.
+ * Posts are placed working outward from motor, always on module centers.
+ * Only spacings that are exact multiples of raster and within [min, max] are used.
  * @param {Array} modules - Module positions for this side (from calculateModulePositions)
  * @param {number} raster - Module raster (width + dilation)
  * @param {number} [minSpacing] - Minimum allowed support spacing
@@ -151,80 +185,132 @@ function calculateSupportPosts(modules, raster, minSpacing, maxSpacing) {
 
     const numModules = modules.length;
     const lastModuleCenter = modules[numModules - 1].absCenter;
-    const tolerance = raster / 3;
 
-    // Calculate spacing values using min/max constraints
-    const spacingA = getSpacing('A', raster, minSpacing, maxSpacing);
-    const spacingB = getSpacing('B', raster, minSpacing, maxSpacing);
-    const spacingC = getSpacing('C', raster, minSpacing, maxSpacing);
+    // Get all valid spacings (multiples of raster within [min, max])
+    const validSpacings = getValidSpacings(raster, minSpacing, maxSpacing);
 
-    // Determine the pattern based on number of modules
-    // Goal: cover from motor to last module center using A, B, C spacings
-    // Pattern strategy:
-    //   - For large counts (>=20): B + A*n + B (standard pattern)
-    //   - For very large counts (>=28): C + B + A*n + B + C or similar
-    //   - For smaller counts: B + A*n + C or C + A*n + C
+    // If no valid spacings exist, return empty (warning will be shown by validation)
+    if (validSpacings.length === 0) {
+        return [];
+    }
 
-    const posts = [];
-    let currentPos = 0; // Motor support position (absolute distance)
+    // Sort valid spacings descending (prefer larger jumps for efficiency)
+    const spacingsDesc = [...validSpacings].sort((a, b) => b - a);
+    const spacingsAsc = [...validSpacings].sort((a, b) => a - b);
+    const smallestSpacing = spacingsAsc[0];
+    const largestSpacing = spacingsDesc[0];
 
-    // Try different patterns and pick the best one
-    const patterns = generatePatterns(numModules, raster, lastModuleCenter, spacingA, spacingB, spacingC);
+    // Build a set of valid module center positions for quick lookup
+    const moduleCenters = modules.map(m => m.absCenter);
+    const moduleCenterSet = new Set(moduleCenters.map(c => Math.round(c)));
 
-    // Find the best pattern: ALL intermediate posts must land within tolerance of a module center.
-    // Among valid patterns, prefer more A-type spacings, then smallest total error.
-    let bestPattern = null;
+    // Use dynamic programming / BFS to find optimal path from 0 to lastModuleCenter
+    // Each "step" is a valid spacing that lands on a module center.
+    // Optimal = fewest posts (prefer larger spacings), with tie-breaking on uniformity.
+
+    // Since module centers are at motorGap/2 + moduleWidth/2 + n * raster,
+    // and spacings are multiples of raster, every post will land on a module center
+    // as long as the first post lands on one. The first module center is at:
+    const firstModuleCenter = modules[0].absCenter;
+
+    // Module centers relative to first module: 0, raster, 2*raster, ...
+    // From motor (pos=0), the first post must be at firstModuleCenter + k*raster for some k.
+    // But firstModuleCenter = motorGap/2 + moduleWidth/2 which may not be a multiple of raster.
+    // So we need to find which module centers are reachable from position 0 with valid spacings.
+
+    // Actually, positions are absolute from center. Module i is at firstModuleCenter + i * raster.
+    // A post at module i has absPosition = firstModuleCenter + i * raster.
+    // Spacing from post at module i to post at module j (j > i) = (j - i) * raster.
+    // For first post from motor (pos 0): spacing = firstModuleCenter + i * raster.
+    // This must be in [min, max] range.
+
+    // Strategy: work in module indices. Post positions correspond to module indices.
+    // spacing between module index i and module index j = (j - i) * raster
+    // For the first post from motor: distance = firstModuleCenter + moduleIndex * raster
+    // For subsequent posts: distance = (moduleIndex_next - moduleIndex_prev) * raster
+
+    // Valid "jumps" between modules = number of rasters = n, where n * raster is in validSpacings
+    const validJumps = validSpacings.map(s => Math.round(s / raster));
+
+    // For the first post from motor, the distance is firstModuleCenter + moduleIndex * raster.
+    // We need firstModuleCenter + idx * raster to be in [min, max] (if min/max are specified).
+    const min = minSpacing !== undefined ? minSpacing : CONFIG.minSupportSpacing;
+    const max = maxSpacing !== undefined ? maxSpacing : CONFIG.maxSupportSpacing;
+
+    // Find valid first module indices
+    const validFirstIndices = [];
+    for (let idx = 0; idx < numModules; idx++) {
+        const dist = modules[idx].absCenter; // distance from motor (pos 0) to this module center
+        if (dist >= min && dist <= max) {
+            validFirstIndices.push(idx);
+        }
+    }
+
+    // If no first post is reachable, try allowing the closest module as starting point
+    if (validFirstIndices.length === 0) {
+        // Find module closest to min spacing
+        let bestIdx = 0;
+        let bestDist = Infinity;
+        for (let idx = 0; idx < numModules; idx++) {
+            const dist = modules[idx].absCenter;
+            const deviation = Math.abs(dist - min) < Math.abs(dist - max) ? Math.abs(dist - min) : Math.abs(dist - max);
+            if (dist >= min * 0.8 && dist <= max * 1.2 && deviation < bestDist) {
+                bestDist = deviation;
+                bestIdx = idx;
+            }
+        }
+        validFirstIndices.push(bestIdx);
+    }
+
+    // BFS/DP: find path from motor to last module using valid jumps
+    // State: current module index; goal: reach last module (index numModules - 1)
+    // or get as close as possible.
+    const targetIndex = numModules - 1;
+
+    let bestPath = null;
     let bestScore = -Infinity;
 
-    for (const pattern of patterns) {
-        // Verify every post in this pattern lands near a module center
-        let pos = 0;
-        let allValid = true;
-        let totalDist = 0;
-        for (const spacing of pattern) {
-            pos += spacing;
-            const { distance } = findNearestModule(pos, modules);
-            if (distance > tolerance) {
-                allValid = false;
-                break;
+    for (const startIdx of validFirstIndices) {
+        // DFS with memoization to find best path from startIdx to targetIndex
+        const path = findOptimalPath(startIdx, targetIndex, validJumps, numModules);
+        if (path) {
+            // Score: prefer fewer posts (larger spacings), then prefer reaching exactly targetIndex
+            const reachesEnd = path[path.length - 1] === targetIndex;
+            const numPosts = path.length;
+            // Prefer paths that reach the end, with fewer posts
+            const score = (reachesEnd ? 100000 : 0) - numPosts * 100 + startIdx;
+            if (score > bestScore) {
+                bestScore = score;
+                bestPath = [startIdx, ...path];
             }
-            totalDist += distance;
-        }
-        if (!allValid) continue; // Skip patterns where any post misses a module
-
-        const error = Math.abs(pos - lastModuleCenter);
-        // Count A-type spacings (more A = better, since A is the largest allowed)
-        const countA = pattern.filter(s => s === spacingA).length;
-        // Score: prioritize more A spacings, then penalize distance from target
-        const score = countA * 10000 - error - totalDist;
-        if (score > bestScore) {
-            bestScore = score;
-            bestPattern = pattern;
         }
     }
-    const bestError = bestPattern ? Math.abs(bestPattern.reduce((s, v) => s + v, 0) - lastModuleCenter) : Infinity;
 
-    // If no good pattern found, use a greedy approach
-    if (!bestPattern || bestError > raster) {
-        bestPattern = greedySupportPattern(numModules, raster, lastModuleCenter, spacingA, spacingB, spacingC, tolerance, modules);
+    // If no exact path found, use greedy approach
+    if (!bestPath) {
+        bestPath = greedyModulePath(validFirstIndices, targetIndex, validJumps, numModules);
     }
 
-    // Build posts from the best pattern
-    if (bestPattern) {
-        currentPos = 0;
-        for (let i = 0; i < bestPattern.length; i++) {
-            currentPos += bestPattern[i];
-            const { module: nearestMod, distance } = findNearestModule(currentPos, modules);
-            const spacingType = bestPattern[i] === spacingA ? 'A' :
-                               bestPattern[i] === spacingB ? 'B' : 'C';
+    // Convert module index path to support post objects
+    const posts = [];
+    if (bestPath && bestPath.length > 0) {
+        let prevPos = 0; // motor position
+        for (let i = 0; i < bestPath.length; i++) {
+            const modIdx = bestPath[i];
+            const absPos = modules[modIdx].absCenter;
+            const spacing = absPos - prevPos;
+            const jumpModules = i === 0 ? modIdx : (bestPath[i] - bestPath[i - 1]);
+            const spacingType = `${jumpModules}r`; // label as number of rasters
+
             posts.push({
-                position: currentPos,
-                absPosition: currentPos,
-                spacingFromPrevious: bestPattern[i],
+                position: absPos,
+                absPosition: absPos,
+                spacingFromPrevious: Math.round(spacing),
                 spacingType: spacingType,
-                nearestModuleIndex: nearestMod ? nearestMod.index : -1,
-                distanceToModule: distance
+                nearestModuleIndex: modIdx,
+                distanceToModule: 0 // Always exactly on module center
             });
+            prevPos = absPos;
         }
     }
 
@@ -232,223 +318,120 @@ function calculateSupportPosts(modules, raster, minSpacing, maxSpacing) {
 }
 
 /**
- * Generate candidate spacing patterns for support posts.
+ * Find optimal path from startIdx to targetIdx using valid jumps.
+ * Uses BFS to find the path with fewest steps (largest spacing preference).
+ * @param {number} startIdx - Starting module index
+ * @param {number} targetIdx - Target module index (last module)
+ * @param {Array<number>} validJumps - Array of valid jump sizes (in module indices)
+ * @param {number} numModules - Total number of modules
+ * @returns {Array<number>|null} Path of module indices (excluding start), or null if not found
  */
-function generatePatterns(numModules, raster, targetDistance, spacingA, spacingB, spacingC) {
-    const patterns = [];
+function findOptimalPath(startIdx, targetIdx, validJumps, numModules) {
+    // BFS from startIdx - finds shortest path (fewest posts)
+    // validJumps sorted descending to prefer larger jumps
+    const jumpsDesc = [...validJumps].sort((a, b) => b - a);
 
-    // Pattern 1: B + A*n + B
-    for (let n = 0; n <= 10; n++) {
-        const total = 2 * spacingB + n * spacingA;
-        if (Math.abs(total - targetDistance) < raster) {
-            const pattern = [spacingB];
-            for (let i = 0; i < n; i++) pattern.push(spacingA);
-            pattern.push(spacingB);
-            patterns.push(pattern);
+    // Use BFS with queue
+    const queue = [[startIdx, []]]; // [currentIdx, path]
+    const visited = new Set();
+    visited.add(startIdx);
+
+    // Limit search depth to prevent excessive computation
+    const maxDepth = 15;
+
+    while (queue.length > 0) {
+        const [currentIdx, path] = queue.shift();
+
+        if (path.length >= maxDepth) continue;
+
+        for (const jump of jumpsDesc) {
+            const nextIdx = currentIdx + jump;
+            if (nextIdx > numModules - 1) continue; // out of bounds
+            if (visited.has(nextIdx)) continue;
+
+            const newPath = [...path, nextIdx];
+
+            if (nextIdx === targetIdx) {
+                return newPath; // Found path to target
+            }
+
+            visited.add(nextIdx);
+            queue.push([nextIdx, newPath]);
         }
     }
 
-    // Pattern 2: C + A*n + C
-    for (let n = 0; n <= 10; n++) {
-        const total = 2 * spacingC + n * spacingA;
-        if (Math.abs(total - targetDistance) < raster) {
-            const pattern = [spacingC];
-            for (let i = 0; i < n; i++) pattern.push(spacingA);
-            pattern.push(spacingC);
-            patterns.push(pattern);
-        }
-    }
+    // If we can't reach exactly targetIdx, find closest reachable
+    // Try to find path to any module close to target
+    for (let offset = 1; offset <= 3; offset++) {
+        for (const delta of [-offset, offset]) {
+            const altTarget = targetIdx + delta;
+            if (altTarget < startIdx || altTarget >= numModules) continue;
+            // Re-run BFS for alternate target
+            const altQueue = [[startIdx, []]];
+            const altVisited = new Set();
+            altVisited.add(startIdx);
 
-    // Pattern 3: B + A*n + C
-    for (let n = 0; n <= 10; n++) {
-        const total = spacingB + n * spacingA + spacingC;
-        if (Math.abs(total - targetDistance) < raster) {
-            const pattern = [spacingB];
-            for (let i = 0; i < n; i++) pattern.push(spacingA);
-            pattern.push(spacingC);
-            patterns.push(pattern);
-        }
-    }
-
-    // Pattern 4: C + B + A*n + B + C
-    for (let n = 0; n <= 10; n++) {
-        const total = 2 * spacingC + 2 * spacingB + n * spacingA;
-        if (Math.abs(total - targetDistance) < raster) {
-            const pattern = [spacingC, spacingB];
-            for (let i = 0; i < n; i++) pattern.push(spacingA);
-            pattern.push(spacingB);
-            pattern.push(spacingC);
-            patterns.push(pattern);
-        }
-    }
-
-    // Pattern 5: A*n + B
-    for (let n = 1; n <= 10; n++) {
-        const total = n * spacingA + spacingB;
-        if (Math.abs(total - targetDistance) < raster) {
-            const pattern = [];
-            for (let i = 0; i < n; i++) pattern.push(spacingA);
-            pattern.push(spacingB);
-            patterns.push(pattern);
-        }
-    }
-
-    // Pattern 6: B + A*n
-    for (let n = 1; n <= 10; n++) {
-        const total = spacingB + n * spacingA;
-        if (Math.abs(total - targetDistance) < raster) {
-            const pattern = [spacingB];
-            for (let i = 0; i < n; i++) pattern.push(spacingA);
-            patterns.push(pattern);
-        }
-    }
-
-    // Pattern 7: n*B + m*A + C (flexible B-heavy patterns ending with A and C)
-    for (let nB = 1; nB <= 10; nB++) {
-        for (let mA = 0; mA <= 5; mA++) {
-            const total = nB * spacingB + mA * spacingA + spacingC;
-            if (Math.abs(total - targetDistance) < raster) {
-                const pattern = [];
-                for (let i = 0; i < nB; i++) pattern.push(spacingB);
-                for (let i = 0; i < mA; i++) pattern.push(spacingA);
-                pattern.push(spacingC);
-                patterns.push(pattern);
+            while (altQueue.length > 0) {
+                const [ci, cp] = altQueue.shift();
+                if (cp.length >= maxDepth) continue;
+                for (const jump of jumpsDesc) {
+                    const ni = ci + jump;
+                    if (ni > numModules - 1) continue;
+                    if (altVisited.has(ni)) continue;
+                    const np = [...cp, ni];
+                    if (ni === altTarget) return np;
+                    altVisited.add(ni);
+                    altQueue.push([ni, np]);
+                }
             }
         }
     }
 
-    // Pattern 8: n*B + m*A (all B with trailing A spacings)
-    for (let nB = 1; nB <= 10; nB++) {
-        for (let mA = 1; mA <= 5; mA++) {
-            const total = nB * spacingB + mA * spacingA;
-            if (Math.abs(total - targetDistance) < raster) {
-                const pattern = [];
-                for (let i = 0; i < nB; i++) pattern.push(spacingB);
-                for (let i = 0; i < mA; i++) pattern.push(spacingA);
-                patterns.push(pattern);
-            }
-        }
-    }
-
-    // Pattern 9: C + n*B + m*A + C (edge pattern with B-heavy core)
-    for (let nB = 1; nB <= 8; nB++) {
-        for (let mA = 0; mA <= 5; mA++) {
-            const total = 2 * spacingC + nB * spacingB + mA * spacingA;
-            if (Math.abs(total - targetDistance) < raster) {
-                const pattern = [spacingC];
-                for (let i = 0; i < nB; i++) pattern.push(spacingB);
-                for (let i = 0; i < mA; i++) pattern.push(spacingA);
-                pattern.push(spacingC);
-                patterns.push(pattern);
-            }
-        }
-    }
-
-    // Pattern 10: m*A + n*B + C (A-leading patterns)
-    for (let mA = 1; mA <= 5; mA++) {
-        for (let nB = 1; nB <= 8; nB++) {
-            const total = mA * spacingA + nB * spacingB + spacingC;
-            if (Math.abs(total - targetDistance) < raster) {
-                const pattern = [];
-                for (let i = 0; i < mA; i++) pattern.push(spacingA);
-                for (let i = 0; i < nB; i++) pattern.push(spacingB);
-                pattern.push(spacingC);
-                patterns.push(pattern);
-            }
-        }
-    }
-
-    return patterns;
+    return null;
 }
 
 /**
- * Greedy approach with backtracking: work outward placing posts at nearest module centers.
- * Uses depth-limited search to avoid dead-ends.
+ * Greedy fallback: pick largest valid jump at each step.
+ * @param {Array<number>} validFirstIndices - Valid starting module indices
+ * @param {number} targetIdx - Target module index
+ * @param {Array<number>} validJumps - Valid jump sizes
+ * @param {number} numModules - Total number of modules
+ * @returns {Array<number>} Path of module indices
  */
-function greedySupportPattern(numModules, raster, targetDistance, spacingA, spacingB, spacingC, tolerance, modules) {
-    const spacings = [spacingA, spacingB, spacingC];
+function greedyModulePath(validFirstIndices, targetIdx, validJumps, numModules) {
+    const jumpsDesc = [...validJumps].sort((a, b) => b - a);
+    let bestPath = null;
+    let bestEndDist = Infinity;
 
-    // Recursive search with backtracking (depth-limited)
-    function search(currentPos, pattern, depth) {
-        // Check if we reached the target
-        if (currentPos >= targetDistance - tolerance && currentPos <= targetDistance + tolerance) {
-            // Verify the last post lands near a module center
-            const { distance } = findNearestModule(currentPos, modules);
-            if (distance <= tolerance) {
-                return [...pattern];
+    for (const startIdx of validFirstIndices) {
+        const path = [startIdx];
+        let current = startIdx;
+
+        for (let iter = 0; iter < 20; iter++) {
+            if (current >= targetIdx) break;
+
+            // Find the largest jump that doesn't overshoot
+            let jumped = false;
+            for (const jump of jumpsDesc) {
+                const next = current + jump;
+                if (next <= numModules - 1) {
+                    path.push(next);
+                    current = next;
+                    jumped = true;
+                    break;
+                }
             }
+            if (!jumped) break; // No valid jump available
         }
 
-        // If we overshot or hit depth limit, fail this branch
-        if (currentPos > targetDistance + tolerance || depth > 12) {
-            return null;
+        const endDist = Math.abs(current - targetIdx);
+        if (endDist < bestEndDist) {
+            bestEndDist = endDist;
+            bestPath = path;
         }
-
-        // Try each spacing, preferring those that land closer to module centers
-        const candidates = [];
-        for (const spacing of spacings) {
-            const nextPos = currentPos + spacing;
-            if (nextPos > targetDistance + tolerance) continue;
-
-            const { distance } = findNearestModule(nextPos, modules);
-            if (distance <= tolerance) {
-                candidates.push({ spacing, nextPos, distance });
-            }
-        }
-
-        // Sort by distance to module center (prefer closer to center)
-        candidates.sort((a, b) => a.distance - b.distance);
-
-        for (const candidate of candidates) {
-            const result = search(candidate.nextPos, [...pattern, candidate.spacing], depth + 1);
-            if (result) return result;
-        }
-
-        return null; // No valid continuation from this state
     }
 
-    const result = search(0, [], 0);
-    if (result) return result;
-
-    // Fallback: simple greedy without backtracking (original behavior but with better scoring)
-    const pattern = [];
-    let currentPos = 0;
-
-    while (currentPos < targetDistance - tolerance) {
-        let bestSpacing = null;
-        let bestScore = Infinity;
-
-        for (const spacing of spacings) {
-            const nextPos = currentPos + spacing;
-            if (nextPos > targetDistance + tolerance) continue;
-
-            const { distance } = findNearestModule(nextPos, modules);
-            if (distance > tolerance) continue;
-
-            // Score: prefer landing closer to module center, with small penalty for remaining distance
-            const remainingDistance = targetDistance - nextPos;
-            const score = distance * 2 + (remainingDistance < 0 ? 10000 : 0);
-
-            // When scores are similar (within 50mm), prefer spacingA (largest allowed)
-            if (score < bestScore - 50 || (Math.abs(score - bestScore) <= 50 && spacing === spacingA)) {
-                bestScore = score;
-                bestSpacing = spacing;
-            }
-        }
-
-        if (bestSpacing === null) {
-            // No valid move - use smallest spacing to avoid overshoot
-            bestSpacing = spacingC;
-        }
-
-        pattern.push(bestSpacing);
-        currentPos += bestSpacing;
-
-        // Safety: prevent infinite loop
-        if (pattern.length > 20) break;
-    }
-
-    return pattern;
+    return bestPath;
 }
 
 // ============================================================
@@ -887,13 +870,49 @@ function validateLayout(modules, supportPosts, pipeLayout, raster, connectorLeng
 
     const tolerance = raster / 3;
 
-    // Check support posts land near module centers
+    // Check if valid spacings exist
+    const validSpacings = getValidSpacings(raster, minSpacing, maxSpacing);
+    if (validSpacings.length === 0) {
+        messages.push({
+            type: 'error',
+            message: `Zaden wielokrotnosc rastra (${raster}mm) nie miesci sie w zakresie [${minSpacing}mm, ${maxSpacing}mm]. Nie mozna rozmiesic slupkow na srodkach modulow. Zmien zakres min/max lub parametry modulu.`
+        });
+        return messages;
+    }
+
+    // Check support posts land on module centers (should always be 0 with new algorithm)
     for (const post of supportPosts) {
         if (post.distanceToModule > tolerance) {
             messages.push({
                 type: 'warning',
                 message: `Slupek na pozycji ${Math.round(post.absPosition)}mm jest ${Math.round(post.distanceToModule)}mm od najblizszego srodka modulu (tolerancja: ${Math.round(tolerance)}mm).`
             });
+        }
+    }
+
+    // Check support spacings are valid multiples of raster within [min, max]
+    const validSpacingSet = new Set(validSpacings.map(s => Math.round(s)));
+    for (const post of supportPosts) {
+        const spacing = Math.round(post.spacingFromPrevious);
+        if (!validSpacingSet.has(spacing)) {
+            // Check if it's the first post from motor (special case - distance includes motorGap offset)
+            const isFirstPost = supportPosts.indexOf(post) === 0;
+            if (isFirstPost) {
+                // First post distance from motor may not be an exact raster multiple
+                // because it includes the motorGap/2 + moduleWidth/2 offset
+                // This is acceptable as long as it lands on a module center
+                if (post.distanceToModule > tolerance) {
+                    messages.push({
+                        type: 'warning',
+                        message: `Pierwszy slupek na pozycji ${Math.round(post.absPosition)}mm - rozstaw ${spacing}mm od motora nie jest standardowa wielokrotnoscia rastra, ale slupek jest na srodku modulu.`
+                    });
+                }
+            } else {
+                messages.push({
+                    type: 'warning',
+                    message: `Slupek na pozycji ${Math.round(post.absPosition)}mm ma rozstaw ${spacing}mm, ktory nie jest wielokrotnoscia rastra w zakresie [${minSpacing}, ${maxSpacing}]mm.`
+                });
+            }
         }
     }
 
@@ -940,17 +959,6 @@ function validateLayout(modules, supportPosts, pipeLayout, raster, connectorLeng
                     message: `Rura #${pipe.index + 1} (${pipe.length}mm) przekracza standardowa dlugosc ${CONFIG.standardPipeLength}mm!`
                 });
             }
-        }
-    }
-
-    // Check support spacing types are valid
-    const validSpacings = [getSpacing('A', raster, minSpacing, maxSpacing), getSpacing('B', raster, minSpacing, maxSpacing), getSpacing('C', raster, minSpacing, maxSpacing)];
-    for (const post of supportPosts) {
-        if (!validSpacings.includes(post.spacingFromPrevious)) {
-            messages.push({
-                type: 'warning',
-                message: `Slupek na pozycji ${Math.round(post.absPosition)}mm ma niestandardowy rozstaw ${post.spacingFromPrevious}mm.`
-            });
         }
     }
 
@@ -1668,9 +1676,7 @@ function renderSummaryTable(results) {
         ['Unikalne dlugosci rur', `${results.pipeLengthTypes.length}`],
         ['Min. rozstaw podpor', `${results.params.minSupportSpacing} mm`],
         ['Max. rozstaw podpor', `${results.params.maxSupportSpacing} mm`],
-        ['Rozstaw A', `${getSpacing('A', raster, results.params.minSupportSpacing, results.params.maxSupportSpacing)} mm (${SPACING_TYPES.A.multiplier} x raster)`],
-        ['Rozstaw B', `${getSpacing('B', raster, results.params.minSupportSpacing, results.params.maxSupportSpacing)} mm (${SPACING_TYPES.B.multiplier} x raster)`],
-        ['Rozstaw C', `${getSpacing('C', raster, results.params.minSupportSpacing, results.params.maxSupportSpacing)} mm (${SPACING_TYPES.C.multiplier} x raster)`]
+        ['Dopuszczalne rozstawy', `${getValidSpacings(raster, results.params.minSupportSpacing, results.params.maxSupportSpacing).map(s => s + 'mm (' + Math.round(s / raster) + 'r)').join(', ') || 'BRAK - zmien zakres!'}`]
     ];
 
     for (const [param, value] of rows) {
