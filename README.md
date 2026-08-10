@@ -1,194 +1,208 @@
-# Custom webOS Home
+# Custom webOS Home - Polski
 
-A replacement home screen for LG webOS TVs — no ads, no recommendation rows, no
-carousel of things you'll never watch. Just your apps, a clock, and the weather,
-on an OLED-friendly near-black background.
+**To jest polska wersja (fork) projektu [webos-custom-home](https://github.com/zzeppieri/webos-custom-home) autorstwa [zzeppieri](https://github.com/zzeppieri).**
 
-It runs as a sideloaded web app and (optionally) takes over the **Home button** and
-**boot** so the TV comes up straight into it. Everything lives inside the app
-package: it bind-mounts nothing, edits no OS files, and a plain uninstall reverts
-the TV completely.
+Oryginalny projekt jest udostepniony na licencji MIT. Niniejszy fork zawiera
+pelne tlumaczenie interfejsu uzytkownika na jezyk polski.
 
-![Custom webOS Home — greeting and clock over an animated constellation field, with a weather widget](docs/main-page.png)
+---
+
+Zamiennik ekranu glownego dla telewizjorow LG webOS - bez reklam, bez wierszy
+rekomendacji, bez karuzeli rzeczy, ktorych nigdy nie obejrzysz. Tylko Twoje
+aplikacje, zegar i pogoda na przyjaznym dla OLED niemal czarnym tle.
+
+Dziala jako sideloadowana aplikacja webowa i (opcjonalnie) przejmuje **przycisk
+Home** oraz **uruchamianie przy starcie**, dzieki czemu telewizor uruchamia sie
+bezposrednio w tej aplikacji. Wszystko jest w paczce aplikacji: nie montuje
+bindow, nie edytuje plikow systemowych, a zwykla deinstalacja przywraca
+telewizor do stanu fabrycznego.
+
+![Custom webOS Home - powitanie i zegar na animowanym tle gwiazdozbiorow z widgetem pogody](docs/main-page.png)
 
 <p align="center">
-  <img src="docs/home-animation.gif" width="49%" alt="Animated constellation background on the home screen">
-  <img src="docs/navigation.gif" width="49%" alt="Navigating between screens with the remote">
+  <img src="docs/home-animation.gif" width="49%" alt="Animowane tlo gwiazdozbiorow na ekranie glownym">
+  <img src="docs/navigation.gif" width="49%" alt="Nawigacja miedzy ekranami za pomoca pilota">
 </p>
 
-> Built and proven on an **LG OLED, webOS 24 (Rockhopper 9.2.1), Chromium 108**.
-> Other rooted webOS 9/10 models should work; the Home-button key code may differ
-> (see [Troubleshooting](#troubleshooting)).
+> Zbudowane i przetestowane na **LG OLED, webOS 24 (Rockhopper 9.2.1), Chromium 108**.
+> Inne zrootowane modele webOS 9/10 powinny dzialac; kod przycisku Home moze
+> sie roznic (zobacz [Rozwiazywanie problemow](#rozwiazywanie-problemow)).
 
 ---
 
-## What you get
+## Co otrzymujesz
 
-- **Directional hub** — a center clock with four directions: **Up = Games**
-  (HDMI inputs), **Down = Streaming**, **Left = Media**, **Right = Misc/Tools**.
-- **Real launches** — tiles launch the TV's actually-installed apps and switch
-  HDMI inputs via LunaService (`applicationManager/launch`).
-- **Widgets** — analog + digital clock, date, and current temperature/conditions
-  from [Open-Meteo](https://open-meteo.com/) (no API key). Set your city in
-  **Settings → Location** (city search, saved on-device) — no rebuild needed.
-- **Ambient mode** — after 60s idle it fades to a screensaver-style clock; the
-  TV's own screensaver is vetoed so this replaces it.
-- **eARC audio guard** — keeps audio on your configured output (e.g. an eARC/ARC
-  receiver), which a bare app launch or a cold power-cycle can otherwise drop to
-  the TV speakers. It *subscribes* to the live sound output and re-asserts the
-  moment it drifts, and keeps retrying through the cold-boot window while the
-  receiver's eARC link is still coming up. See
+- **Kierunkowy hub** - centralny zegar z czterema kierunkami: **Gora = Gry**
+  (wejscia HDMI), **Dol = Streaming**, **Lewo = Media**, **Prawo = Rozne/Narzedzia**.
+- **Prawdziwe uruchamianie** - kafelki uruchamiaja faktycznie zainstalowane
+  aplikacje telewizora i przelaczaja wejscia HDMI przez LunaService
+  (`applicationManager/launch`).
+- **Widgety** - zegar analogowy + cyfrowy, data i aktualna temperatura/warunki
+  z [Open-Meteo](https://open-meteo.com/) (bez klucza API). Ustaw swoje miasto
+  w **Ustawienia > Lokalizacja** (wyszukiwanie miast, zapisywane na urzadzeniu)
+  - bez potrzeby przebudowy.
+- **Tryb ambient** - po 60s bezczynnosci przechodzi w wygaszacz z zegarem;
+  wbudowany wygaszacz telewizora jest blokowany i zastepowany przez ten.
+- **Ochrona audio eARC** - utrzymuje dzwiek na skonfigurowanym wyjsciu (np.
+  amplituner eARC/ARC), ktory uruchomienie aplikacji lub zimny start moze
+  przestawic na glosniki telewizora. Subskrybuje aktywne wyjscie dzwiekowe
+  i przywraca je natychmiast po zmianie. Zobacz
   [`src/service/luna.ts`](src/service/luna.ts).
-- **Home button + autostart** — an in-package LunaService watches the remote's
-  HOME key and relaunches the app; a webosbrew init.d hook boots into it. See
-  [How the Home takeover works](#how-the-home-takeover-works).
-- **Reorder & hide apps** in a built-in Settings overlay; layout persists.
+- **Przycisk Home + autostart** - wbudowany LunaService monitoruje przycisk
+  HOME na pilocie i ponownie uruchamia aplikacje; hook init.d webosbrew
+  uruchamia ja przy starcie. Zobacz
+  [Jak dziala przejecie przycisku Home](#jak-dziala-przejecie-przycisku-home).
+- **Zmiana kolejnosci i ukrywanie aplikacji** we wbudowanej nakladce Ustawien;
+  uklad jest zapamietywany.
 
-## Screens
+## Ekrany
 
-Navigate with the four directions on the remote; a short **OK** launches, a long
-**OK** enters reorder mode.
+Nawiguj czterema kierunkami na pilocie; krotkie **OK** uruchamia, dlugie
+**OK** wchodzi w tryb zmiany kolejnosci.
 
-| Up — Gaming (HDMI inputs) | Down — Streaming |
+| Gora - Gry (wejscia HDMI) | Dol - Streaming |
 |:---:|:---:|
-| ![Gaming screen with PS5 and Switch inputs](docs/gaming.png) | ![Streaming screen with app list](docs/streaming.png) |
-| **Left — Media** | **Right — Misc → Settings** |
-| ![Media screen with a horizontal app row](docs/media.png) | ![In-app settings overlay](docs/settings.png) |
+| ![Ekran gier z wejsciami PS5 i Switch](docs/gaming.png) | ![Ekran streamingu z lista aplikacji](docs/streaming.png) |
+| **Lewo - Media** | **Prawo - Rozne > Ustawienia** |
+| ![Ekran mediow z poziomym rzadem aplikacji](docs/media.png) | ![Nakladka ustawien w aplikacji](docs/settings.png) |
 
-Hold **OK** on any tile to reorder it (arrows move it, cross-axis presses send it
-to another category):
+Przytrzymaj **OK** na dowolnym kafelku, aby zmienic jego pozycje (strzalki
+przesuwaja, nacisniecja w innej osi przenosi do innej kategorii):
 
-![Reorder mode — moving a tile with a dashed outline and a hint bar](docs/reorder.png)
+![Tryb zmiany kolejnosci - przesuwanie kafelka z przerywanym obrysem i paskiem podpowiedzi](docs/reorder.png)
 
-## Tech stack
+## Stos technologiczny
 
-Vite + React + TypeScript + Tailwind v4 + Framer Motion, packaged with the
+Vite + React + TypeScript + Tailwind v4 + Framer Motion, pakowane za pomoca
 webOS `ares` CLI.
 
-> **Critical build detail:** this TV is **Chromium 108**, below Tailwind v4's
-> native baseline (Chrome 111, which needs `oklch()` and `color-mix()`).
-> [`vite.config.ts`](vite.config.ts) runs **Lightning CSS** as the transformer
-> targeting `chrome >= 108`, which downlevels `oklch()`→hex and
-> `color-mix()`→`rgba()`. **Do not remove this** or colors break on the panel.
+> **Wazny szczegol budowania:** ten telewizor to **Chromium 108**, ponizej
+> natywnego progu Tailwind v4 (Chrome 111, wymaga `oklch()` i `color-mix()`).
+> [`vite.config.ts`](vite.config.ts) uzywa **Lightning CSS** jako transformatora
+> z celem `chrome >= 108`, ktory konwertuje `oklch()` na hex i
+> `color-mix()` na `rgba()`. **Nie usuwaj tego** - inaczej kolory beda bledne.
 
 ---
 
-## Quick install (one-click)
+## Szybka instalacja (jednym kliknieciem)
 
-Don't want to build anything? If your TV is already
-[rooted](https://github.com/webosbrew/webos-homebrew-channel) with SSH enabled,
-grab the launcher for your OS from the
-[**latest release**](https://github.com/zzeppieri/webos-custom-home/releases/latest)
-and run it — it asks for your TV's IP and does the rest --install + boot autostart
-+ HOME-button takeover-- over SSH. No Node, no `ares` CLI, no building.
+Nie chcesz niczego budowac? Jesli Twoj telewizor jest juz
+[zrootowany](https://github.com/webosbrew/webos-homebrew-channel) z wlaczonym
+SSH, pobierz launcher dla swojego systemu z
+[**najnowszego wydania oryginalnego projektu**](https://github.com/zzeppieri/webos-custom-home/releases/latest)
+i uruchom go - pyta o IP telewizora i wykonuje reszte (instalacja + autostart
++ przejecie przycisku HOME) przez SSH. Bez Node, bez `ares` CLI, bez budowania.
 
-| Your computer | File | How to run |
+| Twoj komputer | Plik | Jak uruchomic |
 |---|---|---|
-| **Windows 10/11** | `install.bat` | Double-click |
-| **macOS** | `install.command` | Double-click (right-click → Open the first time) |
+| **Windows 10/11** | `install.bat` | Dwuklik |
+| **macOS** | `install.command` | Dwuklik (za pierwszym razem: klik prawym > Otworz) |
 | **Linux / WSL / Git Bash** | `install.command` | `bash install.command` |
 
-Or, from any terminal, the same thing as a one-liner:
+Lub z dowolnego terminala, to samo jako jednolinijkowiec:
 
 ```bash
-ssh root@<TV_IP> "curl -fsSL https://github.com/zzeppieri/webos-custom-home/releases/download/v0.4.2/tv-install.sh | sh"
+ssh root@<IP_TV> "curl -fsSL https://github.com/zzeppieri/webos-custom-home/releases/download/v0.4.2/tv-install.sh | sh"
 ```
 
-See [`installer/`](installer/) for details and the uninstaller. Prefer the
-classic `ares` sideload? `ares-install --device tv <the .ipk from the release>`.
+Zobacz [`installer/`](installer/) po szczegoly i deinstalator. Wolisz klasyczny
+sideload przez `ares`? `ares-install --device tv <plik .ipk z wydania>`.
 
-> **eARC receiver losing audio on power-on?** Some LG TVs bring an eARC/ARC AV
-> receiver up *desynced* after a cold boot or standby-wake — the TV shows the
-> receiver as the sound output but nothing comes through, and you have to toggle
-> eARC off/on by hand each time. The **eARC edition** fixes this automatically: its
-> bundled service re-handshakes the eARC link ~10s after every boot and wake. It
-> elevates the service (via the Homebrew Channel's own `elevate-service`) and causes
-> a brief (~2s) audio blip on each power-on, so it's a **separate opt-in download** —
-> use it only if you have this exact problem:
+> **Amplituner eARC traci dzwiek przy wlaczeniu?** Niektore telewizory LG
+> uruchamiaja amplituner eARC/ARC *zdesynchronizowany* po zimnym starcie lub
+> wybudzeniu - telewizor pokazuje amplituner jako wyjscie dzwiekowe, ale nic
+> nie slychac i trzeba recznie przelaczac eARC. **Wersja eARC** naprawia to
+> automatycznie: dolaczony serwis ponownie negocjuje polaczenie eARC ~10s po
+> kazdym starcie i wybudzeniu. Podnosi uprawnienia serwisu (przez `elevate-service`
+> Homebrew Channel) i powoduje krotka (~2s) przerwe w dzwieku przy kazdym
+> wlaczeniu, wiec jest to **osobna opcja** - uzywaj tylko jesli masz ten problem:
 >
 > ```bash
-> ssh root@<TV_IP> "curl -fsSL https://github.com/zzeppieri/webos-custom-home/releases/download/v0.4.2/tv-install-earc.sh | sh"
+> ssh root@<IP_TV> "curl -fsSL https://github.com/zzeppieri/webos-custom-home/releases/download/v0.4.2/tv-install-earc.sh | sh"
 > ```
 >
-> Everyone else should use the standard install above (it never touches eARC).
+> Wszyscy inni powinni uzyc standardowej instalacji powyzej (nie rusza eARC).
 
-The prebuilt app starts on a placeholder location — **set your own city right in
-the app** (Settings → Location → search), no rebuild needed. The default app
-list is baked in; to change which apps appear, edit
-[`src/lib/apps.ts`](src/lib/apps.ts) and build from source (below).
+Wstepnie zbudowana aplikacja startuje z domyslna lokalizacja - **ustaw swoje
+miasto bezposrednio w aplikacji** (Ustawienia > Lokalizacja > wyszukaj), bez
+potrzeby przebudowy. Domyslna lista aplikacji jest wbudowana; aby zmienic
+widoczne aplikacje, edytuj [`src/lib/apps.ts`](src/lib/apps.ts) i zbuduj ze
+zrodla (ponizej).
 
 ---
 
-## Prerequisites
+## Wymagania wstepne
 
-1. **A rooted / dev-mode LG webOS TV.** Root via the
-   [Homebrew Channel](https://github.com/webosbrew/webos-homebrew-channel) is
-   recommended (needed for boot autostart). Plain LG Developer Mode works for
-   sideloading and running, but **not** for boot persistence — see
-   [`docs/TUTORIAL.md`](docs/TUTORIAL.md).
-2. **Node.js 18+** on your computer.
-3. **The webOS CLI:** `npm i -g @webos-tools/cli` (provides `ares-*`).
-4. **An ares device profile** pointing at your TV — see below.
+1. **Zrootowany / w trybie deweloperskim telewizor LG webOS.** Root przez
+   [Homebrew Channel](https://github.com/webosbrew/webos-homebrew-channel) jest
+   zalecany (potrzebny do autostartu przy uruchomieniu). Zwykly tryb
+   deweloperski LG dziala do sideloadowania i uruchamiania, ale **nie** do
+   trwalosci przy starcie - zobacz [`docs/TUTORIAL.md`](docs/TUTORIAL.md).
+2. **Node.js 18+** na Twoim komputerze.
+3. **WebOS CLI:** `npm i -g @webos-tools/cli` (dostarcza polecenia `ares-*`).
+4. **Profil urzadzenia ares** wskazujacy na Twoj telewizor - zobacz nizej.
 
-## Setup
+## Konfiguracja
 
 ```bash
-git clone https://github.com/zzeppieri/webos-custom-home.git
-cd webos-custom-home
+git clone https://github.com/BarrFarr/Testing.git
+cd Testing
 npm install
 ```
 
-### Point ares at your TV
+### Skieruj ares na swoj telewizor
 
-Register your TV once (root SSH key or dev-mode passphrase):
-
-```bash
-ares-setup-device        # interactive: add a device named e.g. "tv" @ your TV's IP
-ares-setup-device --list # confirm it's there
-```
-
-The deploy script assumes the profile is called **`tv`** and reads the TV's IP
-for the post-install autostart step. Override either without editing code:
+Zarejestruj swoj telewizor raz (klucz SSH roota lub haslo trybu deweloperskiego):
 
 ```bash
-TV_DEVICE=mytv TV_IP=192.168.1.50 npm run deploy
+ares-setup-device        # interaktywnie: dodaj urzadzenie o nazwie np. "tv" @ IP telewizora
+ares-setup-device --list # potwierdz, ze jest na liscie
 ```
 
-### Configure what shows up
+Skrypt wdrazania zaklada, ze profil nazywa sie **`tv`** i czyta IP telewizora
+do kroku autostartu po instalacji. Mozesz je zmienic bez edycji kodu:
 
-| What | Where |
+```bash
+TV_DEVICE=mojtv TV_IP=192.168.1.50 npm run deploy
+```
+
+### Skonfiguruj co sie wyswietla
+
+| Co | Gdzie |
 |------|-------|
-| App tiles, categories, brand colors | [`src/lib/apps.ts`](src/lib/apps.ts) |
-| Weather location (lat/lon) | [`src/service/weather.ts`](src/service/weather.ts) |
-| App icons (bundled `.png`) | [`public/icons/`](public/icons/) |
-| HOME remote key code | `HOME_CODE` in [`service/service.js`](service/service.js) |
+| Kafelki aplikacji, kategorie, kolory marki | [`src/lib/apps.ts`](src/lib/apps.ts) |
+| Lokalizacja pogody (szer./dlug. geogr.) | [`src/service/weather.ts`](src/service/weather.ts) |
+| Ikony aplikacji (dolaczone `.png`) | [`public/icons/`](public/icons/) |
+| Kod przycisku HOME na pilocie | `HOME_CODE` w [`service/service.js`](service/service.js) |
 
-> App IDs must match apps **actually installed on your TV**. List them with
-> `ares-launch --device tv --listApp`, or let the app merge your real launch
-> points at runtime (it calls `listLaunchPoints` and adds unknown apps to Misc).
+> ID aplikacji musza odpowiadac aplikacjom **faktycznie zainstalowanym na Twoim
+> telewizorze**. Wylistuj je za pomoca `ares-launch --device tv --listApp`, lub
+> pozwol aplikacji polaczyc Twoje prawdziwe punkty uruchomienia w runtime
+> (wywoluje `listLaunchPoints` i dodaje nieznane aplikacje do kategorii Rozne).
 
 ---
 
-## Develop
+## Rozwoj
 
 ```bash
-npm run dev      # design in a desktop browser (luna calls no-op off-TV)
+npm run dev      # projektuj w przegladarce desktopowej (wywolania luna sa no-op poza TV)
 ```
 
-## Deploy to the TV
+## Wdrazanie na telewizor
 
 ```bash
-npm run deploy   # build → package → install → launch + re-arm Home watcher
+npm run deploy   # budowanie > pakowanie > instalacja > uruchomienie + ponowne uzbrojenie watchera Home
 ```
 
-`npm run deploy` ([`scripts/deploy.mjs`](scripts/deploy.mjs)) does the whole
-loop. It packages the web app (`dist/`) **and** the service together with
-`ares-package --no-minify` (ares' legacy minifier chokes on Vite's modern output;
-Vite already minifies), installs, then runs the service's `autostart.sh` over SSH
-— because `ares-install` kills the running service, and without re-arming it the
-Home button stays dead until the next reboot.
+`npm run deploy` ([`scripts/deploy.mjs`](scripts/deploy.mjs)) wykonuje cala
+petle. Pakuje aplikacje webowa (`dist/`) **i** serwis razem za pomoca
+`ares-package --no-minify` (wbudowany minifikator ares nie radzi sobie z
+nowoczesnym outputem Vite; Vite juz minifikuje), instaluje, a nastepnie
+uruchamia `autostart.sh` serwisu przez SSH - poniewaz `ares-install` zabija
+dzialajacy serwis, a bez ponownego uzbrojenia przycisk Home nie dziala do
+nastepnego restartu.
 
-Manual equivalent:
+Reczny odpowiednik:
 
 ```bash
 npm run build
@@ -199,55 +213,68 @@ ares-launch  --device tv tld.my.customhome
 
 ---
 
-## How the Home takeover works
+## Jak dziala przejecie przycisku Home
 
-Making a sideloaded app the *real* Home on webOS is normally impossible — Home is
-a signed, read-only Flutter app. This project sidesteps that without touching any
-OS files:
+Uczynienie sideloadowanej aplikacji *prawdziwym* ekranem Home na webOS jest
+normalnie niemozliwe - Home to podpisana, tylko do odczytu aplikacja Flutter.
+Ten projekt omija to bez modyfikacji plikow systemowych:
 
-- **A registered in-package LunaService** ([`service/service.js`](service/service.js)).
-  Registration is what grants it permission to call `applicationManager/launch`
-  (a bare script can't). It:
-  - `--boot`: on cold boot, launches the app, retrying until the app manager is
-    ready.
-  - `--watch`: does a **non-blocking poll** of every `/dev/input/event*` device
-    and relaunches the app when it sees the HOME key (code `773` on this remote).
-    (Non-blocking is essential — blocking reads across ~32 input nodes exhaust
-    libuv's 4-thread pool and starve the device that actually carries HOME.)
-  - A 1s heartbeat detects **wake-from-standby** (a big wall-clock gap) and
-    relaunches, since init.d autostart only fires on cold boot.
-- **A webosbrew init.d hook** ([`service/autostart.sh`](service/autostart.sh)),
-  symlinked into `/var/lib/webosbrew/init.d/`, starts that service at boot.
+- **Zarejestrowany wbudowany LunaService** ([`service/service.js`](service/service.js)).
+  Rejestracja daje mu uprawnienia do wywolania `applicationManager/launch`
+  (zwykly skrypt nie moze). Serwis:
+  - `--boot`: przy zimnym starcie uruchamia aplikacje, ponawiajac proby az
+    menedzer aplikacji bedzie gotowy.
+  - `--watch`: wykonuje **nieblokujacy poll** kazdego urzadzenia
+    `/dev/input/event*` i ponownie uruchamia aplikacje gdy wykryje przycisk HOME
+    (kod `773` na tym pilocie). (Nieblokujacy odczyt jest kluczowy - blokujace
+    odczyty na ~32 wezlach wejsciowych wyczerpuja 4-watkowa pule libuv i
+    blokuja urzadzenie przenoszace HOME.)
+  - Heartbeat co 1s wykrywa **wybudzenie z trybu czuwania** (duza roznica
+    zegara) i ponownie uruchamia aplikacje, poniewaz autostart init.d dziala
+    tylko przy zimnym starcie.
+- **Hook init.d webosbrew** ([`service/autostart.sh`](service/autostart.sh)),
+  zlinkowany symbolicznie do `/var/lib/webosbrew/init.d/`, uruchamia ten serwis
+  przy starcie systemu.
 
-Uninstalling the app (and removing the init.d symlink) restores stock behavior.
-Nothing here is destructive.
+Deinstalacja aplikacji (i usuniecie symlinku init.d) przywraca standardowe
+zachowanie. Nic tutaj nie jest destrukcyjne.
 
-## Troubleshooting
+## Rozwiazywanie problemow
 
-- **Home button does nothing / app doesn't relaunch** — your remote's HOME key
-  code may differ from `773`. SSH in, run `cat /dev/input/event*` (or the
-  project's capture approach), press HOME, and read the code; set `HOME_CODE` in
-  [`service/service.js`](service/service.js).
-- **Colors look washed out / wrong** — the Lightning CSS downlevel isn't running.
-  Confirm [`vite.config.ts`](vite.config.ts) targets `chrome >= 108` and rebuild.
-- **"Failed to minify code" when packaging** — you dropped `--no-minify`. Keep it.
-- **Home dies after every deploy** — the install killed the service and it wasn't
-  re-armed. `npm run deploy` handles this; if deploying manually, re-run
-  `autostart.sh` on the TV afterward.
-- **App won't launch a tile** — that app ID isn't installed on your TV. Check
-  `ares-launch --device tv --listApp`.
+- **Przycisk Home nie dziala / aplikacja sie nie uruchamia ponownie** - kod
+  przycisku HOME na Twoim pilocie moze sie roznic od `773`. Polacz sie przez
+  SSH, uruchom `cat /dev/input/event*`, nacisnij HOME i odczytaj kod; ustaw
+  `HOME_CODE` w [`service/service.js`](service/service.js).
+- **Kolory sa wyblakle / nieprawidlowe** - konwersja Lightning CSS nie dziala.
+  Potwierdz, ze [`vite.config.ts`](vite.config.ts) celuje w `chrome >= 108`
+  i przebuduj.
+- **"Failed to minify code" przy pakowaniu** - pominales `--no-minify`. Zachowaj te flage.
+- **Home przestaje dzialac po kazdym wdrozeniu** - instalacja zabila serwis i
+  nie zostal ponownie uzbrojony. `npm run deploy` obsluguje to; jesli wdrazasz
+  recznie, uruchom ponownie `autostart.sh` na telewizorze.
+- **Aplikacja nie uruchamia kafelka** - to ID aplikacji nie jest zainstalowane
+  na Twoim telewizorze. Sprawdz `ares-launch --device tv --listApp`.
 
-## Credits
+## Autorstwo i podziekowania
 
-- The animated constellation background is a from-scratch Canvas-2D rewrite
-  inspired by the *"Calm Space | Constellations | Minimalism"* Wallpaper Engine
-  scene by **Volpots** (Steam Workshop item `3323607194`). No original assets are
-  used — the look is reimplemented in code.
-- Weather data from [Open-Meteo](https://open-meteo.com/).
-- Built on the [webOS Homebrew](https://www.webosbrew.org/) project's tooling.
+Ten projekt jest polskim forkiem (tlumaczeniem) repozytorium
+[webos-custom-home](https://github.com/zzeppieri/webos-custom-home) autorstwa
+**[zzeppieri](https://github.com/zzeppieri)**. Caly oryginalny kod, architektura
+i projekt naleza do oryginalnego autora. Niniejszy fork zawiera wylacznie
+tlumaczenie interfejsu uzytkownika na jezyk polski.
 
-## License
+Dodatkowe podziekowania:
+- Animowane tlo gwiazdozbiorow to reimplementacja od podstaw w Canvas-2D
+  inspirowana scena *"Calm Space | Constellations | Minimalism"* z Wallpaper
+  Engine autorstwa **Volpots** (Steam Workshop item `3323607194`). Zadne
+  oryginalne zasoby nie sa uzywane - wyglad jest zaimplementowany w kodzie.
+- Dane pogodowe z [Open-Meteo](https://open-meteo.com/).
+- Zbudowane na narzediach projektu [webOS Homebrew](https://www.webosbrew.org/).
 
-[MIT](LICENSE). Bundled third-party app icons under `public/icons/` are the
-property of their respective owners and are included only for interoperability;
-replace them with your own if you prefer.
+## Licencja
+
+[MIT](LICENSE) - Oryginalny projekt: Copyright (c) 2026 zzeppieri.
+
+Ten fork jest udostepniony na tej samej licencji MIT. Dolaczone ikony aplikacji
+stron trzecich w `public/icons/` sa wlasnoscia ich odpowiednich wlascicieli i
+sa dolaczone wylacznie w celu interoperacyjnosci; zastap je wlasnymi jesli wolisz.
