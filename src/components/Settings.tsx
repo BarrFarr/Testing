@@ -19,33 +19,33 @@ type Row =
 
 const ROWS: Row[] = [
 	{
-		kind: 'choice', label: 'Clock format', values: ['12', '24'], labels: ['12-hour', '24-hour'],
+		kind: 'choice', label: 'Format zegara', values: ['12', '24'], labels: ['12-godzinny', '24-godzinny'],
 		get: (c) => (c.clock24 ? '24' : '12'), set: (c, v) => ({...c, clock24: v === '24'})
 	},
 	{
-		kind: 'choice', label: 'Temperature', values: ['fahrenheit', 'celsius'], labels: ['°F', '°C'],
+		kind: 'choice', label: 'Temperatura', values: ['fahrenheit', 'celsius'], labels: ['°F', '°C'],
 		get: (c) => c.tempUnit, set: (c, v) => ({...c, tempUnit: v as HomeConfig['tempUnit']})
 	},
-	{kind: 'location', label: 'Location'},
+	{kind: 'location', label: 'Lokalizacja'},
 	{
-		kind: 'choice', label: 'Background animation', values: ['on', 'off'], labels: ['On', 'Off'],
+		kind: 'choice', label: 'Animacja tła', values: ['on', 'off'], labels: ['Wł.', 'Wył.'],
 		get: (c) => (c.bgAnimated ? 'on' : 'off'), set: (c, v) => ({...c, bgAnimated: v === 'on'})
 	},
 	{
-		kind: 'choice', label: 'Color theme', values: ['classic', 'mono', 'ember', 'aurora'], labels: ['Classic', 'Mono Blue', 'Ember', 'Aurora'],
+		kind: 'choice', label: 'Motyw kolorów', values: ['classic', 'mono', 'ember', 'aurora'], labels: ['Klasyczny', 'Mono niebieski', 'Żar', 'Aurora'],
 		get: (c) => c.bgTheme, set: (c, v) => ({...c, bgTheme: v as HomeConfig['bgTheme']})
 	},
 	{
-		kind: 'choice', label: 'Star density', values: ['low', 'normal', 'high'], labels: ['Low', 'Normal', 'High'],
+		kind: 'choice', label: 'Gęstość gwiazd', values: ['low', 'normal', 'high'], labels: ['Niska', 'Normalna', 'Wysoka'],
 		get: (c) => c.bgDensity, set: (c, v) => ({...c, bgDensity: v as HomeConfig['bgDensity']})
 	},
 	{
-		kind: 'choice', label: 'Motion speed', values: ['slow', 'normal', 'fast'], labels: ['Slow', 'Normal', 'Fast'],
+		kind: 'choice', label: 'Prędkość ruchu', values: ['slow', 'normal', 'fast'], labels: ['Wolna', 'Normalna', 'Szybka'],
 		get: (c) => c.bgSpeed, set: (c, v) => ({...c, bgSpeed: v as HomeConfig['bgSpeed']})
 	},
-	{kind: 'action', label: 'Manage apps', hint: 'OK to open', action: 'apps'},
-	{kind: 'action', label: 'Reset app order', hint: 'OK to reset', action: 'reset'},
-	{kind: 'info', label: 'Version', value: `v${APP_VERSION}`}
+	{kind: 'action', label: 'Zarządzaj aplikacjami', hint: 'OK aby otworzyć', action: 'apps'},
+	{kind: 'action', label: 'Resetuj kolejność', hint: 'OK aby zresetować', action: 'reset'},
+	{kind: 'info', label: 'Wersja', value: `v${APP_VERSION}`}
 ];
 
 const LOCATION_ROW = ROWS.findIndex((r) => r.kind === 'location');
@@ -84,7 +84,7 @@ function AppsPane ({lists, hidden, row}: {lists: Record<CatId, AppItem[]>; hidde
 									{app.title}
 								</span>
 								<span className="text-base font-medium" style={{color: isHidden ? 'rgba(255,255,255,0.4)' : '#7ee7a6'}}>
-									{isHidden ? 'Hidden' : 'Shown'}
+									{isHidden ? 'Ukryta' : 'Widoczna'}
 								</span>
 							</div>
 						);
@@ -110,12 +110,12 @@ function LocationPane ({inputRef, query, setQuery, results, searching, mode, res
 }) {
 	return (
 		<div className="flex flex-col gap-3">
-			<div className="px-1 text-base text-white/45">Current: <span className="text-white/80">{currentName}</span></div>
+			<div className="px-1 text-base text-white/45">Obecna: <span className="text-white/80">{currentName}</span></div>
 			<input
 				ref={inputRef}
 				value={query}
 				onChange={(e) => setQuery(e.target.value)}
-				placeholder="Search for a city…"
+				placeholder="Szukaj miasta…"
 				spellCheck={false}
 				autoComplete="off"
 				className="w-full rounded-2xl px-6 py-4 text-xl text-white/95 outline-none"
@@ -125,9 +125,9 @@ function LocationPane ({inputRef, query, setQuery, results, searching, mode, res
 				}}
 			/>
 			<div className="flex max-h-[38vh] min-h-[6rem] flex-col gap-1 overflow-y-auto pr-1">
-				{searching && <div className="px-6 py-3 text-lg text-white/45">Searching…</div>}
+				{searching && <div className="px-6 py-3 text-lg text-white/45">Szukanie…</div>}
 				{!searching && !!query.trim() && results.length === 0 && (
-					<div className="px-6 py-3 text-lg text-white/45">No matches</div>
+					<div className="px-6 py-3 text-lg text-white/45">Brak wyników</div>
 				)}
 				{results.map((g, i) => {
 					const focused = mode === 'pick' && i === resultRow;
@@ -276,12 +276,12 @@ export default function Settings ({config, onChange, onClose, onOrderReset, list
 		return () => window.removeEventListener('keydown', onKey, true);
 	}, [pane, row, rowCount, config, onChange, onClose, onOrderReset, flatApps, onToggleHide, locMode, results, resultRow]);
 
-	const title = pane === 'main' ? 'Settings' : pane === 'apps' ? 'Manage apps' : 'Set location';
+	const title = pane === 'main' ? 'Ustawienia' : pane === 'apps' ? 'Zarządzaj aplikacjami' : 'Ustaw lokalizację';
 	const hint = pane === 'apps'
-		? '↑↓ select · OK show/hide · Back to settings'
+		? '↑↓ wybierz · OK pokaż/ukryj · Wstecz do ustawień'
 		: pane === 'location'
-			? (locMode === 'type' ? 'Type a city · ↓ to results · Back to settings' : '↑↓ pick · OK select · Back to edit')
-			: '↑↓ select · ‹ › change · OK open · Back to close';
+			? (locMode === 'type' ? 'Wpisz miasto · ↓ do wyników · Wstecz do ustawień' : '↑↓ wybierz · OK zatwierdź · Wstecz do edycji')
+			: '↑↓ wybierz · ‹ › zmień · OK otwórz · Wstecz aby zamknąć';
 
 	return (
 		<div className="absolute inset-0 z-30 flex items-center justify-center" style={{background: 'rgba(0,0,0,0.72)'}}>
@@ -325,7 +325,7 @@ export default function Settings ({config, onChange, onClose, onOrderReset, list
 										<span className="text-lg font-medium text-white/40">{def.value}</span>
 									) : (
 										<span className="text-lg font-medium" style={{color: focused ? ACCENT : 'rgba(255,255,255,0.55)'}}>
-											{def.action === 'reset' && resetDone ? 'Done ✓' : def.hint}
+											{def.action === 'reset' && resetDone ? 'Gotowe ✓' : def.hint}
 										</span>
 									)}
 								</div>

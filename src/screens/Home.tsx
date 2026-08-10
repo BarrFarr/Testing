@@ -29,11 +29,11 @@ const FLOW: Record<Direction, string> = {
 };
 
 function greetingFor (h: number): string {
-	if (h < 5) return 'Good night';
-	if (h < 12) return 'Good morning';
-	if (h < 17) return 'Good afternoon';
-	if (h < 22) return 'Good evening';
-	return 'Good night';
+	if (h < 5) return 'Dobranoc';
+	if (h < 12) return 'Dzień dobry';
+	if (h < 17) return 'Dzień dobry';
+	if (h < 22) return 'Dobry wieczór';
+	return 'Dobranoc';
 }
 
 // Material You assist chip for each direction, tucked near its edge. Entrance +

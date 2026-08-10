@@ -151,7 +151,7 @@ export default function App () {
 			launchApp(app.id).catch((e: unknown) => {
 				// eslint-disable-next-line no-console
 				console.error('launch failed', app.id, e);
-				showToast(`Couldn't launch ${app.title}`);
+				showToast(`Nie udało się uruchomić ${app.title}`);
 			});
 		} else {
 			// eslint-disable-next-line no-console
@@ -199,7 +199,7 @@ export default function App () {
 		moveSnapshot.current = null;
 		setSelected((p) => Math.max(0, Math.min(p, visible[screen].length - 2)));
 		if (visible[screen].length <= 1) setScreen('home');
-		showToast(`Moved ${app.title} to ${SCREENS[target].label}`);
+		showToast(`Przeniesiono ${app.title} do ${SCREENS[target].label}`);
 	}, [screen, selected, visible, showToast]);
 
 	const onMoveCommit = useCallback(() => {
